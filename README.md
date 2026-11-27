@@ -6,7 +6,7 @@ Play Need for Speed: Underground with a friend on the same PC. Split screen divi
 
 **[Download Mod](https://github.com/nuvsyakoetakoe/nfs-underground-split-screen/releases/latest/download/NFSU1-SplitScreenMod.zip)** · [Installation](#installation) · [Report a bug](#report-a-bug) · **[Русский](docs/README.ru.md)**
 
-![Two players and two AI opponents at the start of a race](docs/images/gameplay.jpg)
+![Need for Speed: Underground — Split Screen Mod poster](docs/images/split-screen-poster.png)
 
 ## Features
 

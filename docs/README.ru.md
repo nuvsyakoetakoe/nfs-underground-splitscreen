@@ -4,7 +4,7 @@
 
 **[Скачать мод](https://github.com/nuvsyakoetakoe/nfs-underground-split-screen/releases/latest/download/NFSU1-SplitScreenMod.zip)** · [Установка](#установка) · [Сообщить об ошибке](#сообщить-об-ошибке) · **[English](../README.md)**
 
-![Два игрока и два соперника под управлением ИИ на старте гонки](images/gameplay.jpg)
+![Постер Need for Speed: Underground — Split Screen Mod](images/split-screen-poster.png)
 
 ## Возможности
 
