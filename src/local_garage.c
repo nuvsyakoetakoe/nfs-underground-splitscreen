@@ -1,3 +1,4 @@
+#include "game_layout.h"
 #define WIN32_LEAN_AND_MEAN
 #include "local_garage.h"
 #include <stddef.h>
@@ -174,7 +175,7 @@ void garage_focus(CarSelector *s,int key){
     CarRow *r=find_key(s,key);
     if(r){
         s->selected=r;
-        *(int*)0x758c28=r->key;
+        *(int*)UG_DATA(0x758c28, 16)=r->key;
         if(*(void**)((BYTE*)s+0x0c))focus_car(s,r);
     }
 }
@@ -192,13 +193,13 @@ void garage_populate(CarSelector *s){
         if(r==last)break;
     }
     for(int i=0;i<10;++i){
-        const CarRecord *c=(const CarRecord*)0x758c30+i;
+        const CarRecord *c=(const CarRecord*)UG_DATA(0x758c30, 16)+i;
         if(c->used && valid(c))append(s,c,STORED+i);
     }
     for(unsigned i=0;i<count;++i)append(s,catalog+i,BUILD+i+1);
     if(editing){
         CarRow *r=find_key(s,edit_key);
-        if(r){load_row(r,&working.car);last_preview=working.car;*(int*)0x758c28=edit_key;}
+        if(r){load_row(r,&working.car);last_preview=working.car;*(int*)UG_DATA(0x758c28, 16)=edit_key;}
     }
 }
 void *garage_edit(CarSelector *s){
@@ -246,7 +247,7 @@ void garage_scrolled(CarSelector *s){
     if(editing && s->selected && s->selected->key!=edit_key)garage_discard(s);
 }
 void *garage_load_manual(const void *ride){
-    if(!editing || *(void**)0x744ff8!=&working)return NULL;
+    if(!editing || *(void**)UG_DATA(0x744ff8, 16)!=&working)return NULL;
     pack(&working.car,ride);
     working.key=stock_key(*(const int*)ride);
     return &working;

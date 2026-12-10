@@ -1,3 +1,4 @@
+#include "game_layout.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ int install_local_menu(void);
    streamer adds 50 to those IDs, requesting absent console variants. */
 static int use_pc_scenery(void) {
     BYTE *branch = (BYTE *)0x444cd1;
-    if (memcmp(branch-7, "\x83\x3d\x20\xa3\x78\x00\x02\x75\x3b", 9)) return 0;
+    if (memcmp(branch-7, UG_LAYOUT("\x83\x3d\x20\xa3\x78\x00\x02\x75\x3b", "\x83\x3d\x10\xa3\x78\x00\x02\x75\x3b"), 9)) return 0;
     DWORD original;
     if (!VirtualProtect(branch, 1, PAGE_EXECUTE_READWRITE, &original)) return 0;
     *branch = 0xeb;
@@ -44,15 +45,15 @@ static DWORD WINAPI record_race(void *unused) {
     int previous_players = -1, previous_track = -1, previous_entries = -1;
     unsigned previous_state = ~0u;
     for (;;) {
-        int players = GAME_INT(0x78a320);
-        int track = GAME_INT(0x78a2f0);
-        unsigned state = (unsigned)GAME_INT(0x77a920);
-        int entries = GAME_INT(0x78a41c);
+        int players = GAME_INT(UG_DATA(0x78a320, 16));
+        int track = GAME_INT(UG_DATA(0x78a2f0, 16));
+        unsigned state = (unsigned)GAME_INT(UG_DATA(0x77a920, 16));
+        int entries = GAME_INT(UG_DATA(0x78a41c, 16));
         if (players != previous_players || track != previous_track || state != previous_state ||
             entries != previous_entries) {
             fprintf(log, "time=%lu flow=%u local_slots=%d track=%d entries=%d ids=%d,%d\n",
                     GetTickCount(), state, players, track, entries,
-                    GAME_INT(0x78a410), GAME_INT(0x78a414));
+                    GAME_INT(UG_DATA(0x78a410, 16)), GAME_INT(UG_DATA(0x78a414, 16)));
             fflush(log);
             previous_players = players;
             previous_track = track;
@@ -63,7 +64,10 @@ static DWORD WINAPI record_race(void *unused) {
     }
 }
 
-__declspec(dllexport) void InitializeASI(void) {
+#ifdef NFSU_EU_LAYOUT
+__declspec(dllexport)
+#endif
+void start_local_racing(void) {
     static LONG started;
     char enabled[2];
     int direct = GetEnvironmentVariableA("NFSU_SPLIT_TEST", enabled, sizeof enabled) == 1 &&
@@ -71,12 +75,7 @@ __declspec(dllexport) void InitializeASI(void) {
     if (InterlockedExchange(&started, 1)) return;
     HMODULE game = GetModuleHandleW(NULL);
     if ((uintptr_t)game != 0x400000) return;
-    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)game;
-    IMAGE_NT_HEADERS32 *nt = (IMAGE_NT_HEADERS32 *)((BYTE *)game + dos->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != 0x400721aa ||
-        nt->OptionalHeader.SizeOfImage != 0x394368 ||
-        memcmp((void *)0x4b6390, "\x55\x8b\xec\x83\xe4\xf0\x81\xec\x74\x0e\x00\x00", 12))
-        return;
+    if (memcmp((void *)0x4b6390, "\x55\x8b\xec\x83\xe4\xf0\x81\xec\x74\x0e\x00\x00", 12)) return;
     /* The built-in SkipFE startup constructs a car entry for every local slot. */
     char solo[2];
     int players = GetEnvironmentVariableA("NFSU_SOLO_CONTROL", solo, sizeof solo) == 1 &&

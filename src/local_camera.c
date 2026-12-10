@@ -1,3 +1,4 @@
+#include "game_layout.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <xinput.h>
@@ -22,7 +23,7 @@ static void *closer_mover[2];
 /* Insert one selection after the native close chase view. Keep the mover in
    its native mode so damping, collision response and look-back still run. */
 int camera_cycle_closer(int seat) {
-    char *player=((char **)0x7361bc)[seat];
+    char *player=((char **)UG_DATA(0x7361bc, 8))[seat];
     char *mover=player ? *(char **)(player+0x27c) : NULL;
     if (active && mover && *(int*)(mover+0x40)==CLOSE_CHASE && closer_mover[seat]!=mover) {
         closer_mover[seat]=mover;
@@ -110,7 +111,7 @@ static void update_chase(int seat, void *mover, char *car, int selected,
 __attribute__((used)) static int orbit_camera(void *mover, float *target, float *eye) {
     if (!active) return 0;
     for (int seat = 0; seat < 2; ++seat) {
-        char *player = ((char **)0x7361bc)[seat];
+        char *player = ((char **)UG_DATA(0x7361bc, 8))[seat];
         if (!player || *(void **)(player + 0x27c) != mover) continue;
         Orbit *o = &orbit[seat];
         int mode = *(int *)((char *)mover + 0x40);
@@ -222,8 +223,8 @@ void camera_begin_input(int focused, int keyboard_seat) {
 }
 
 void camera_end_input(void) {
-    const int *race=*(int**)0x7361f0;
-    if (*(int*)0x77a920!=6 || !race || *race!=5) {
+    const int *race=*(int**)UG_DATA(0x7361f0, 8);
+    if (*(int*)UG_DATA(0x77a920, 16)!=6 || !race || *race!=5) {
         memset(closer_mover,0,sizeof closer_mover);
         memset(chase,0,sizeof chase);
     }

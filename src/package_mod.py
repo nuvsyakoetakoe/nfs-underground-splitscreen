@@ -24,7 +24,7 @@ PINNED = {
     WIDESCREEN + ".ini": "c97a634b974df983fb02fd7dc2bd690420f676268ec20de9dc6b99d187e91e96",
 }
 GENERATED = (
-    "SDL3.dll", "licenses/SDL3.txt", "scripts/NFSU.LocalCircuit.asi", "FrontEnd/FrontB.lzc",
+    "SDL3.dll", "licenses/SDL3.txt", "scripts/NFSU.LocalCircuit.asi", "scripts/NFSU.LocalCircuit.EU.dll", "FrontEnd/FrontB.lzc",
     "fx/car.efx", "fx/world.efx", "fx/worldbone.efx", "fx/worldreflect.efx",
     "fx/worldheadlight.efx", "fx/worldheadlightreflect.efx",
 )

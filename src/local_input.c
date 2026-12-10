@@ -1,3 +1,4 @@
+#include "game_layout.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <xinput.h>
@@ -34,8 +35,8 @@ static int start_released[2];
 typedef void (*QueueEvent)(unsigned, JoyQueue *);
 
 static int split_racing(void) {
-    const int *race = *(int **)0x7361f0;
-    return *(int *)0x77a920 == 6 && *(int *)0x78a320 == 2 && race && *race == 4;
+    const int *race = *(int **)UG_DATA(0x7361f0, 8);
+    return *(int *)UG_DATA(0x77a920, 16) == 6 && *(int *)UG_DATA(0x78a320, 16) == 2 && race && *race == 4;
 }
 
 /* The game merges active-low DirectInput button maps before it scans PAUSE.
@@ -92,11 +93,11 @@ static void assign_devices(void) {
    Resolve driving and camera commands through each driver's
    live registrations, even when DirectInput hasn't detected a second stick. */
 static int route_input(void) {
-    JoyQueue *q = (JoyQueue *)0x73b578;
+    JoyQueue *q = (JoyQueue *)UG_DATA(0x73b578, 16);
     if (!split_racing()) {
         memset(start_released, 0, sizeof start_released);
         camera_end_input();
-        if (assigned && *(int *)0x77a920 != 6) {
+        if (assigned && *(int *)UG_DATA(0x77a920, 16) != 6) {
             assigned = 0;
             ports[0] = ports[1] = -1;
         }
@@ -225,8 +226,8 @@ static HRESULT __stdcall read_menu_pad(IDirectInputDevice8A *device,DIJOYSTATE2 
     if (activity) prompt_family(sony ? 2 : 1);
     memcpy(pad->previous,state->rgbButtons,sizeof pad->previous);
     pad->pov=state->rgdwPOV[0]; pad->x=state->lX; pad->y=state->lY;
-    int flow=*(int*)0x77a920;
-    const int *race=*(int**)0x7361f0;
+    int flow=*(int*)UG_DATA(0x77a920, 16);
+    const int *race=*(int**)UG_DATA(0x7361f0, 8);
     if (sony && (HIWORD(pad->product)==0x0ce6 || HIWORD(pad->product)==0x0df2) &&
         (flow==3 || (flow==6 && race && *race==5)))
         menu_buttons(state->rgbButtons);
@@ -236,7 +237,7 @@ static HRESULT __stdcall read_menu_pad(IDirectInputDevice8A *device,DIJOYSTATE2 
 int install_local_input(void) {
     BYTE *site = (BYTE *)0x573fb4;
     BYTE *pad = (BYTE *)0x4074d0;
-    if (memcmp(site, "\xa1\x78\xb5\x73\x00", 5) ||
+    if (memcmp(site, UG_LAYOUT("\xa1\x78\xb5\x73\x00", "\xa1\x68\xb5\x73\x00"), 5) ||
         memcmp(pad, "\x8a\x86\x64\x02\x00\x00", 6)) return 0;
     BYTE *read=(BYTE*)0x4193ab;
     if (memcmp(read,"\x68\x10\x01\x00\x00\x50\xff\x51\x24",9)) return 0;

@@ -1,3 +1,4 @@
+#include "game_layout.h"
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
@@ -29,8 +30,8 @@ static unsigned captured;
 
 /* Capture the game's own render target once after streaming has settled. */
 static void capture_scene(void) {
-    if (INT_AT(0x77a920) != 6 || entered == (DWORD)-1) return;
-    int *race = *(int **)0x7361f0;
+    if (INT_AT(UG_DATA(0x77a920, 16)) != 6 || entered == (DWORD)-1) return;
+    int *race = *(int **)UG_DATA(0x7361f0, 8);
     if (!race || *race != 4) { entered = 0; return; }
     if (!entered) entered = GetTickCount();
     static const DWORD times[] = {5000, 35000, 50000};
@@ -39,15 +40,15 @@ static void capture_scene(void) {
     if (!lib) { entered = (DWORD)-1; return; }
     typedef HRESULT (WINAPI *SaveSurface)(LPCWSTR, int, IDirect3DSurface9*, const PALETTEENTRY*, const RECT*);
     SaveSurface save = (SaveSurface)GetProcAddress(lib, "D3DXSaveSurfaceToFileW");
-    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)0x73636c;
+    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)UG_DATA(0x73636c, 8);
     IDirect3DSurface9 *surface;
     if (save && SUCCEEDED(IDirect3DDevice9_GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &surface))) {
         const wchar_t *names[] = {L"circuit-pair.png", L"circuit-pair-35s.png", L"circuit-pair-50s.png"};
-        save(INT_AT(0x78a320)==2 ? names[captured] : L"circuit-solo.png", 3, surface, NULL, NULL);
+        save(INT_AT(UG_DATA(0x78a320, 16))==2 ? names[captured] : L"circuit-solo.png", 3, surface, NULL, NULL);
         IDirect3DSurface9_Release(surface);
     }
     FreeLibrary(lib);
-    if (++captured == 3 || INT_AT(0x78a320) == 1) entered = (DWORD)-1;
+    if (++captured == 3 || INT_AT(UG_DATA(0x78a320, 16)) == 1) entered = (DWORD)-1;
 }
 
 static HRESULT WINAPI end_frame(IDirect3DDevice9 *device) {
@@ -59,7 +60,7 @@ static HRESULT WINAPI end_frame(IDirect3DDevice9 *device) {
 /* Widescreen Fix locates the original EndScene byte pattern at startup. */
 static void enable_frame_capture(void) {
     static int attempted;
-    if (attempted || INT_AT(0x77a920) != 6) return;
+    if (attempted || INT_AT(UG_DATA(0x77a920, 16)) != 6) return;
     attempted = 1;
     if (memcmp((void *)0x40a6cf, "\xff\x91\xa8\x00\x00\x00", 6)) return;
     DWORD original;
@@ -79,15 +80,15 @@ static float cinematic_camera[0x290 / sizeof(float)] __attribute__((aligned(16))
 static int native_lower_camera;
 
 static void prepare_cinematic_camera(void) {
-    int *race = *(int **)0x7361f0;
-    const void *director = *(void **)0x740500;
+    int *race = *(int **)UG_DATA(0x7361f0, 8);
+    const void *director = *(void **)UG_DATA(0x740500, 16);
     if (!race || !director) return;
     int intro = *race == 3;
     /* State 1 is the transition; race[5] is its destination. */
-    int results = (*race == 8 || (*race == 1 && race[5] == 8)) && INT_AT(0x735ed0);
+    int results = (*race == 8 || (*race == 1 && race[5] == 8)) && INT_AT(UG_DATA(0x735ed0, 8));
     if (!intro && !results) return;
     memcpy(cinematic_camera, director, sizeof cinematic_camera);
-    int p1 = INT_AT(0x7361bc), p2 = INT_AT(0x7361c0);
+    int p1 = INT_AT(UG_DATA(0x7361bc, 8)), p2 = INT_AT(UG_DATA(0x7361c0, 8));
     if (intro && p1 && p2 && INT_AT(p1 + 4) && INT_AT(p2 + 4)) {
         const float *a = (const float *)(INT_AT(p1 + 4) + 0x50);
         const float *b = (const float *)(INT_AT(p2 + 4) + 0x50);
@@ -98,58 +99,58 @@ static void prepare_cinematic_camera(void) {
                 cinematic_camera[12 + col] -= delta * cinematic_camera[4 * axis + col];
         }
     }
-    native_lower_camera = INT_AT(0x740560);
-    INT_AT(0x740560) = (int)(uintptr_t)cinematic_camera;
+    native_lower_camera = INT_AT(UG_DATA(0x740560, 16));
+    INT_AT(UG_DATA(0x740560, 16)) = (int)(uintptr_t)cinematic_camera;
 }
 
 static void prepare_views(void) {
     /* A restart goes from the disabled loading view directly to mode 3.
        The PC target initializer only implements modes 0, 1 and 2. Use
        its normal world setup before deriving the two local viewports. */
-    int bootstrap = INT_AT(0x77a920) == 6 && INT_AT(0x78a320) == 2 &&
-                    INT_AT(0x7364a0) == 3 && !INT_AT(0x7364a8) &&
-                    !*(BYTE *)0x7404c8;
-    if (bootstrap) INT_AT(0x7364a8) = 1;
+    int bootstrap = INT_AT(UG_DATA(0x77a920, 16)) == 6 && INT_AT(UG_DATA(0x78a320, 16)) == 2 &&
+                    INT_AT(UG_DATA(0x7364a0, 8)) == 3 && !INT_AT(UG_DATA(0x7364a8, 8)) &&
+                    !*(BYTE *)UG_DATA(0x7404c8, 16);
+    if (bootstrap) INT_AT(UG_DATA(0x7364a8, 8)) = 1;
     ((void (*)(void))0x408410)();
     if (bootstrap) {
-        INT_AT(0x7364a8) = 0;
-        INT_AT(0x7364a4) = 3;
+        INT_AT(UG_DATA(0x7364a8, 8)) = 0;
+        INT_AT(UG_DATA(0x7364a4, 8)) = 3;
     }
-    int *target = *(int **)0x740518;
-    split = INT_AT(0x77a920) == 6 && INT_AT(0x78a320) == 2 &&
+    int *target = *(int **)UG_DATA(0x740518, 16);
+    split = INT_AT(UG_DATA(0x77a920, 16)) == 6 && INT_AT(UG_DATA(0x78a320, 16)) == 2 &&
             target && target[4] && target[5] > 0 && target[6] >= 2 &&
-            INT_AT(0x7404c0) && INT_AT(0x740520) && INT_AT(0x740560);
+            INT_AT(UG_DATA(0x7404c0, 16)) && INT_AT(UG_DATA(0x740520, 16)) && INT_AT(UG_DATA(0x740560, 16));
     if (!split) return;
     saved_target = (int)(uintptr_t)target;
-    saved_enabled = *(BYTE *)0x740528;
+    saved_enabled = *(BYTE *)UG_DATA(0x740528, 16);
     full_height = target[6];
     memcpy(top_target, target, sizeof top_target);
     memcpy(bottom_target, target, sizeof bottom_target);
     top_target[6] = full_height / 2;
     bottom_target[6] = full_height - top_target[6];
     bottom_target[1] = 2;  /* view index used by the matrix lookup */
-    INT_AT(0x740518) = (int)(uintptr_t)top_target;
-    INT_AT(0x740578) = (int)(uintptr_t)bottom_target;
-    *(BYTE *)0x740528 = 1;
+    INT_AT(UG_DATA(0x740518, 16)) = (int)(uintptr_t)top_target;
+    INT_AT(UG_DATA(0x740578, 16)) = (int)(uintptr_t)bottom_target;
+    *(BYTE *)UG_DATA(0x740528, 16) = 1;
     prepare_cinematic_camera();
 }
 
 static void restore_views(void) {
     if (!split) return;
     if (native_lower_camera) {
-        INT_AT(0x740560) = native_lower_camera;
+        INT_AT(UG_DATA(0x740560, 16)) = native_lower_camera;
         native_lower_camera = 0;
     }
-    INT_AT(0x740518) = saved_target;
-    INT_AT(0x740578) = saved_bottom;
-    *(BYTE *)0x740528 = saved_enabled;
+    INT_AT(UG_DATA(0x740518, 16)) = saved_target;
+    INT_AT(UG_DATA(0x740578, 16)) = saved_bottom;
+    *(BYTE *)UG_DATA(0x740528, 16) = saved_enabled;
     split = 0;
 }
 
 static void begin_frame(void) {
     /* A lost D3D device can skip draw_world for the previous frame. */
     restore_views();
-    saved_bottom = INT_AT(0x740578);
+    saved_bottom = INT_AT(UG_DATA(0x740578, 16));
     prepare_views();
     if (split && !previous_split)
         blur_strength[0] = blur_strength[1] = 0.0f;
@@ -163,7 +164,7 @@ typedef float *(WINAPI *MatrixMultiply)(float *, const float *, const float *);
 static float *WINAPI multiply_camera(float *out, const float *view, float *projection) {
     if (split) {
         for (int i = 0; i < 2; ++i) {
-            uintptr_t camera_view = 0x7404c0 + i * 0x60;
+            uintptr_t camera_view = UG_DATA(0x7404c0, 16) + i * 0x60;
             if (view != *(float **)camera_view) continue;
             uintptr_t camera = *(uintptr_t *)(camera_view + 0x40);
             unsigned fov = *(unsigned short *)(camera + 0xc4);
@@ -182,7 +183,7 @@ static float *WINAPI multiply_camera(float *out, const float *view, float *proje
 /* The three graphics helpers restore a target's dimensions but reset its
    origin to (0,0). Keep the origin when restoring the lower player's view. */
 static HRESULT WINAPI restore_viewport(IDirect3DDevice9 *device, const D3DVIEWPORT9 *vp) {
-    if (split && !full_effects && *(int **)0x736458 == bottom_target) {
+    if (split && !full_effects && *(int **)UG_DATA(0x736458, 8) == bottom_target) {
         D3DVIEWPORT9 lower = *vp;
         lower.Y = top_target[6];
         return IDirect3DDevice9_SetViewport(device, &lower);
@@ -205,10 +206,10 @@ __attribute__((naked)) static void build_light(int *view) {
 }
 
 static void prepare_lights(void) {
-    int *native = (int *)0x740760;
-    dual_lights = split && INT_AT(0x700e80) && INT_AT(0x7361bc) &&
-                  INT_AT(0x7361c0) && INT_AT(0x7361f0) &&
-                  *(int *)(uintptr_t)INT_AT(0x7361f0) != 1 && native[16];
+    int *native = (int *)UG_DATA(0x740760, 16);
+    dual_lights = split && INT_AT(0x700e80) && INT_AT(UG_DATA(0x7361bc, 8)) &&
+                  INT_AT(UG_DATA(0x7361c0, 8)) && INT_AT(UG_DATA(0x7361f0, 8)) &&
+                  *(int *)(uintptr_t)INT_AT(UG_DATA(0x7361f0, 8)) != 1 && native[16];
     if (!dual_lights) return;
     memcpy(second_light, native, sizeof second_light);
     memcpy(second_camera, (void *)(uintptr_t)native[16], 0x290);
@@ -220,7 +221,7 @@ static void prepare_lights(void) {
 /* The game uses D3DX9's original effect ABI. SetMatrix is slot 0x98
    in the shipped runtime. Pass names as D3DXHANDLE string handles. */
 __attribute__((used)) static void upload_light(float *world) {
-    int *state = *(int **)0x73640c;
+    int *state = *(int **)UG_DATA(0x73640c, 8);
     if (!state || !state[6] || state[3]) return;
     void *effect = (void *)(uintptr_t)state[6];
     void **methods = *(void ***)effect;
@@ -244,7 +245,7 @@ __attribute__((naked)) static void headlight_shader(void) {
    receivers and let the two projectors clip their own footprints. */
 __attribute__((naked)) static void light_receivers(void) {
     __asm__ volatile("cmpl $0,_dual_lights\n je 1f\n movl %ebx,%edx\n imull $0x60,%edx\n"
-                     "addl $0x740460,%edx\n 1: pushl $0x4468a0\n ret\n");
+                     "addl $" UG_ASM(0x740460, 16) ",%edx\n 1: pushl $0x4468a0\n ret\n");
 }
 
 /* All six faces share a texture. Rebuild them around the lower car
@@ -256,19 +257,19 @@ __attribute__((naked)) static void update_face(int *face) {
 }
 
 static void lower_environment(void) {
-    uintptr_t player = INT_AT(0x7361c0);
+    uintptr_t player = INT_AT(UG_DATA(0x7361c0, 8));
     if (!player || !INT_AT(0x700e74)) return;
     uintptr_t car = *(uintptr_t *)(player + 4);
     if (!car) return;
     const float *position = (const float *)(car + 0x50);
     const float *offset = (const float *)0x704ad0;
     float center[4] = {position[0]+offset[0], position[1]+offset[1], position[2]+offset[2], 1};
-    int camera = INT_AT(0x740500);
-    INT_AT(0x740500) = INT_AT(0x740560);
+    int camera = INT_AT(UG_DATA(0x740500, 16));
+    INT_AT(UG_DATA(0x740500, 16)) = INT_AT(UG_DATA(0x740560, 16));
     typedef void (WINAPI *FaceCameras)(int **, const float *, const float *);
-    int **faces = (int **)0x78bd50;
-    ((FaceCameras)0x40ad60)(faces, (float *)(uintptr_t)(INT_AT(0x740560)+0x40), center);
-    INT_AT(0x740500) = camera;
+    int **faces = (int **)UG_DATA(0x78bd50, 16);
+    ((FaceCameras)0x40ad60)(faces, (float *)(uintptr_t)(INT_AT(UG_DATA(0x740560, 16))+0x40), center);
+    INT_AT(UG_DATA(0x740500, 16)) = camera;
     for (int i=0; i<6; ++i)
         if (faces[i] && faces[i][0] && faces[i][16]) update_face(faces[i]);
 }
@@ -277,7 +278,7 @@ static void lower_environment(void) {
    its completed image into its half of the real backbuffer. */
 __attribute__((naked)) static void finish_effects(IDirect3DSurface9 *surface) {
     __asm__ volatile("pushl %ebp\n movl %esp,%ebp\n subl $16,%esp\n"
-                     "movl 0x736460,%eax\n movl %eax,-16(%ebp)\n"
+                     "movl " UG_ASM(0x736460, 8) ",%eax\n movl %eax,-16(%ebp)\n"
                      "movl 0x71ab9c,%eax\n movl %eax,-12(%ebp)\n"
                      "movl $-1,-8(%ebp)\n movl $-1,-4(%ebp)\n"
                      "pushl $2\n pushl $2\n pushl $0\n leal -8(%ebp),%eax\n pushl %eax\n"
@@ -306,7 +307,7 @@ static void release_effects(void) {
 static int allocate_effects(IDirect3DDevice9 *device) {
 
     D3DSURFACE_DESC d;
-    IDirect3DSurface9 *back = *(IDirect3DSurface9 **)0x736374;
+    IDirect3DSurface9 *back = *(IDirect3DSurface9 **)UG_DATA(0x736374, 8);
     IDirect3DSurface9 *trail = *(IDirect3DSurface9 **)0x71abb0;
     if (!composited && SUCCEEDED(IDirect3DSurface9_GetDesc(back,&d)))
         IDirect3DDevice9_CreateRenderTarget(device,d.Width,d.Height,d.Format,
@@ -332,36 +333,36 @@ static int burning_nitrous(const BYTE *player) {
 }
 __attribute__((used)) static void draw_speed_blur(int *view) {
     void (*draw)(void) = (void (*)(void))0x40cd40;
-    int *race = *(int **)0x7361f0;
-    BYTE **players = (BYTE **)0x7361bc;
-    int lower = view == (int *)0x740520;
-    if (!split || !race || *race != 4 || (!lower && view != (int *)0x7404c0) ||
+    int *race = *(int **)UG_DATA(0x7361f0, 8);
+    BYTE **players = (BYTE **)UG_DATA(0x7361bc, 8);
+    int lower = view == (int *)UG_DATA(0x740520, 16);
+    if (!split || !race || *race != 4 || (!lower && view != (int *)UG_DATA(0x7404c0, 16)) ||
         !players[0] || !players[1] || !view[0x40 / 4]) {
         draw();
         return;
     }
-    int target = INT_AT(0x73654c);
-    float *fade = (float *)0x73641c;
+    int target = INT_AT(UG_DATA(0x73654c, 8));
+    float *fade = (float *)UG_DATA(0x73641c, 8);
     float previous = *fade;
-    int camera = INT_AT(0x740500);
+    int camera = INT_AT(UG_DATA(0x740500, 16));
     int boost[2] = {burning_nitrous(players[0]), burning_nitrous(players[1])};
     if (boost[0] || boost[1] || players[0][0x270] || players[1][0x270])
-        INT_AT(0x73654c) = boost[lower];
+        INT_AT(UG_DATA(0x73654c, 8)) = boost[lower];
     *fade = blur_strength[lower];
-    INT_AT(0x740500) = view[0x40 / 4];
+    INT_AT(UG_DATA(0x740500, 16)) = view[0x40 / 4];
     draw();
     blur_strength[lower] = *fade;
     *fade = previous;
-    INT_AT(0x73654c) = target;
-    INT_AT(0x740500) = camera;
+    INT_AT(UG_DATA(0x73654c, 8)) = target;
+    INT_AT(UG_DATA(0x740500, 16)) = camera;
 }
 __attribute__((naked)) static void blur_current_view(void) {
     __asm__ volatile("pushl %edi; call _draw_speed_blur; addl $4,%esp; ret");
 }
 
 static void copy_finished_view(int player) {
-    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)0x73636c;
-    IDirect3DSurface9 *back = *(IDirect3DSurface9 **)0x736374;
+    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)UG_DATA(0x73636c, 8);
+    IDirect3DSurface9 *back = *(IDirect3DSurface9 **)UG_DATA(0x736374, 8);
     finish_effects(composited);
     RECT dest = {0,player ? full_height/2 : 0,top_target[5],player ? full_height : full_height/2};
     HRESULT hr = IDirect3DDevice9_StretchRect(device,composited,NULL,back,&dest,D3DTEXF_LINEAR);
@@ -373,7 +374,7 @@ static void copy_finished_view(int player) {
    texture with that exact matrix, including the owner's culling planes. The
    game's road target is shared, so consume each map before overwriting it. */
 static void draw_player_worlds(void) {
-    int *reflection = (int *)0x7405e0;
+    int *reflection = (int *)UG_DATA(0x7405e0, 16);
     int *target = (int *)(uintptr_t)reflection[0x58 / 4];
     void (*render)(void) = (void (*)(void))0x409580;
     if (!split) {
@@ -383,10 +384,10 @@ static void draw_player_worlds(void) {
 
     int draw_road = INT_AT(0x700e90) && ((BYTE *)reflection)[8] && target && target[4];
     int matrices = reflection[0], lens = reflection[3], camera = reflection[0x40 / 4];
-    BYTE *top_enabled = (BYTE *)0x7404c8, *lower_enabled = (BYTE *)0x740528;
+    BYTE *top_enabled = (BYTE *)UG_DATA(0x7404c8, 16), *lower_enabled = (BYTE *)UG_DATA(0x740528, 16);
     BYTE top = *top_enabled, lower = *lower_enabled;
     for (int player = 0; player < 2; ++player) {
-        int *owner = (int *)(uintptr_t)(0x7404c0 + player * 0x60);
+        int *owner = (int *)(uintptr_t)(UG_DATA(0x7404c0, 16) + player * 0x60);
         if (!(player ? lower : top)) continue;
         if (draw_road) {
             lower_reflection = player;
@@ -398,16 +399,16 @@ static void draw_player_worlds(void) {
         *lower_enabled = player;
         /* Material lighting reads the environment quality flag during the
            main draw. Suppress duplicate mirror work without disabling paint. */
-        BYTE *mirror = (BYTE *)0x740588;
+        BYTE *mirror = (BYTE *)UG_DATA(0x740588, 16);
         BYTE mirror_enabled = *mirror;
         if (player) {
             *mirror = 0;
             lower_environment();
         }
         int trail_texture = INT_AT(0x71aba4), trail_surface = INT_AT(0x71abb0);
-        int old_camera = INT_AT(0x740500);
+        int old_camera = INT_AT(UG_DATA(0x740500, 16));
         /* The bloom and motion-trail passes reference the P1 view directly. */
-        int *main_view = (int *)0x7404c0;
+        int *main_view = (int *)UG_DATA(0x7404c0, 16);
         int backup[24];
         if (player && full_effects) {
             if (trail_texture && trail_surface) {
@@ -421,7 +422,7 @@ static void draw_player_worlds(void) {
         }
         render();
         if (player && full_effects) memcpy(main_view, backup, sizeof backup);
-        INT_AT(0x740500) = old_camera;
+        INT_AT(UG_DATA(0x740500, 16)) = old_camera;
         INT_AT(0x71aba4) = trail_texture;
         INT_AT(0x71abb0) = trail_surface;
         if (full_effects) copy_finished_view(player);
@@ -440,27 +441,27 @@ static void draw_player_worlds(void) {
    and the visibility bits used later in the same function still use view 4. */
 __attribute__((naked)) static void reflected_car_owner(void) {
     __asm__ volatile(
-        "movl 4(%esi),%eax\n movl 0x78a410,%edi\n"
+        "movl 4(%esi),%eax\n movl " UG_ASM(0x78a410, 16) ",%edi\n"
         "cmpl $4,%eax\n jne 1f\n cmpl $0,_lower_reflection\n je 1f\n incl %eax\n"
         "1: ret\n");
 }
 
 static void draw_world(void) {
     /* Use the direct view path until the game has allocated its effect surfaces. */
-    int effect = INT_AT(0x736384);
+    int effect = INT_AT(UG_DATA(0x736384, 8));
     int light_streaks = INT_AT(0x700e9c);
-    int use_trail = light_streaks && INT_AT(0x700ea0) && INT_AT(0x73645c) == 1;
+    int use_trail = light_streaks && INT_AT(0x700ea0) && INT_AT(UG_DATA(0x73645c, 8)) == 1;
     frame_presented = full_effects = 0;
-    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)0x73636c;
-    if (split && effect && INT_AT(0x73645c) == 1 && INT_AT(0x736460) &&
-        INT_AT(0x71ab9c) && INT_AT(0x736374) && (!use_trail || INT_AT(0x71abb0))) {
+    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)UG_DATA(0x73636c, 8);
+    if (split && effect && INT_AT(UG_DATA(0x73645c, 8)) == 1 && INT_AT(UG_DATA(0x736460, 8)) &&
+        INT_AT(0x71ab9c) && INT_AT(UG_DATA(0x736374, 8)) && (!use_trail || INT_AT(0x71abb0))) {
         if (allocate_effects(device)) {
             full_effects = 1;
             top_target[6] = bottom_target[6] = full_height;
         }
     }
     if (split && !full_effects) {
-        INT_AT(0x736384) = 0;
+        INT_AT(UG_DATA(0x736384, 8)) = 0;
         /* The native glow pass binds the trail surface in this device mode. */
         if (use_trail) INT_AT(0x700e9c) = 0;
     }
@@ -468,13 +469,13 @@ static void draw_world(void) {
     draw_player_worlds();
     dual_lights = full_effects = 0;
     if (split) {
-        INT_AT(0x736384) = effect;
+        INT_AT(UG_DATA(0x736384, 8)) = effect;
         if (!frame_presented && use_trail) INT_AT(0x700e9c) = light_streaks;
     }
     if (!split) return;
     restore_views();
     if (frame_presented) {
-        IDirect3DDevice9_SetRenderTarget(device,0,*(IDirect3DSurface9 **)0x736374);
+        IDirect3DDevice9_SetRenderTarget(device,0,*(IDirect3DSurface9 **)UG_DATA(0x736374, 8));
     }
     D3DVIEWPORT9 full = {0, 0, top_target[5], full_height, 0, 1};
     IDirect3DDevice9_SetViewport(device, &full);
@@ -482,7 +483,7 @@ static void draw_world(void) {
 
 __attribute__((used)) static void select_half(int *target, int clear) {
     int bottom = target == bottom_target;
-    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)0x73636c;
+    IDirect3DDevice9 *device = *(IDirect3DDevice9 **)UG_DATA(0x73636c, 8);
     D3DVIEWPORT9 vp = {0, bottom && !full_effects ? top_target[6] : 0, target[5], target[6], 0, 1};
     HRESULT result = IDirect3DDevice9_SetViewport(device, &vp);
     if (SUCCEEDED(result) && clear)
@@ -496,17 +497,17 @@ __attribute__((used)) static void select_half(int *target, int clear) {
                 fprintf(f, "view=%d x=%lu y=%lu width=%lu height=%lu result=%08lx\n",
                         bottom + 1, actual.X, actual.Y, actual.Width, actual.Height, result);
                 fprintf(f, "preset=%d worldLOD=%d carLOD=%d road=%d headlights=%d motionBlur=%d fullEffects=%d\n",
-                        INT_AT(0x736334), INT_AT(0x700eb0), INT_AT(0x700eb4),
+                        INT_AT(UG_DATA(0x736334, 8)), INT_AT(0x700eb0), INT_AT(0x700eb4),
                         INT_AT(0x700e90), INT_AT(0x700e80), INT_AT(0x700e98),
                         full_effects);
                 fprintf(f, "display=");
                 for (int i = 0; i < 17; ++i)
                     fprintf(f, "%s%d", i ? "," : "", INT_AT(0x700e74 + 4*i));
                 fputc('\n', f);
-                if (INT_AT(0x700e90) && INT_AT(0x7405e0)) {
-                    const float *m = *(float **)0x7405e0;
+                if (INT_AT(0x700e90) && INT_AT(UG_DATA(0x7405e0, 16))) {
+                    const float *m = *(float **)UG_DATA(0x7405e0, 16);
                     fprintf(f, "road camera=%08x projection=(%.5f,%.5f)\n",
-                            (unsigned)INT_AT(0x740620), m[16], m[21]);
+                            (unsigned)INT_AT(UG_DATA(0x740620, 16)), m[16], m[21]);
                 }
                 fclose(f);
             }
@@ -542,11 +543,11 @@ static HRESULT WINAPI compile_effect(void *device, const char *src, UINT size,
    The render-info pointer is shared across views, so identify the car by seat. */
 __attribute__((used)) static void trace_car_detail(int view, void *render_info, int body, int wheels) {
     static unsigned seen;
-    if ((view != 1 && view != 2) || INT_AT(0x77a920) != 6) return;
-    uintptr_t race = INT_AT(0x7361f0);
+    if ((view != 1 && view != 2) || INT_AT(UG_DATA(0x77a920, 16)) != 6) return;
+    uintptr_t race = INT_AT(UG_DATA(0x7361f0, 8));
     if (!race || INT_AT(race) != 4) return;
     for (int seat = 0; seat < 2; ++seat) {
-        uintptr_t player = INT_AT(0x7361bc + seat * 4);
+        uintptr_t player = INT_AT(UG_DATA(0x7361bc, 8) + seat * 4);
         if (!player) continue;
         uintptr_t car = *(uintptr_t *)(player + 4);
         if (!car || *(void **)(car + 0x4d4) != render_info) continue;
@@ -579,7 +580,7 @@ __attribute__((naked)) static void trace_selected_mesh(void) {
 __attribute__((naked)) static void car_detail_mode(void) {
     __asm__ volatile("cmpl $0,_split\n je 1f\n cmpl $1,4(%esi)\n je 2f\n"
                      "cmpl $2,4(%esi)\n jne 1f\n 2: cmpl $0,4(%esi)\n ret\n"
-                     "1: cmpl $3,0x7364a0\n ret\n");
+                     "1: cmpl $3," UG_ASM(0x7364a0, 8) "\n ret\n");
 }
 
 /* EBX is the active view. The director's actor loop skips spectators when
@@ -592,8 +593,8 @@ __attribute__((naked)) static void crowd_detail_mode(void) {
 
 static int install_race_detail(void) {
     struct Site { BYTE *addr; const char *original; size_t length; void (*target)(void); } sites[] = {
-        {(BYTE *)0x56d972, "\x83\x3d\xa0\x64\x73\x00\x03", 7, car_detail_mode},
-        {(BYTE *)0x56dc56, "\x83\x3d\xa0\x64\x73\x00\x03", 7, car_detail_mode},
+        {(BYTE *)0x56d972, UG_LAYOUT("\x83\x3d\xa0\x64\x73\x00\x03", "\x83\x3d\x98\x64\x73\x00\x03"), 7, car_detail_mode},
+        {(BYTE *)0x56dc56, UG_LAYOUT("\x83\x3d\xa0\x64\x73\x00\x03", "\x83\x3d\x98\x64\x73\x00\x03"), 7, car_detail_mode},
         {(BYTE *)0x592126, "\x0f\x94\x44\x24\x1b", 5, crowd_detail_mode},
         {(BYTE *)0x56e15d, "\x8b\x47\x04\x85\xc0", 5, trace_selected_mesh},
     };
@@ -641,7 +642,7 @@ int install_world_views(void) {
     };
     if (memcmp((void *)0x409b5d, "\x83\xfb\x01\x0f\x8e", 5)) return 0;
     BYTE *car_owner = (BYTE *)0x570de6;
-    if (memcmp(car_owner, "\x8b\x46\x04\x8b\x3d\x10\xa4\x78\x00", 9)) return 0;
+    if (memcmp(car_owner, UG_LAYOUT("\x8b\x46\x04\x8b\x3d\x10\xa4\x78\x00", "\x8b\x46\x04\x8b\x3d\x00\xa4\x78\x00"), 9)) return 0;
     for (unsigned i = 0; i < sizeof calls / sizeof calls[0]; ++i) {
         uintptr_t site = calls[i].site;
         int32_t distance;

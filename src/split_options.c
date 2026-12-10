@@ -1,3 +1,4 @@
+#include "game_layout.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
@@ -245,7 +246,7 @@ static void record_key(HANDLE device,UINT vk,USHORT flags) {
    that queue without changing its target, flags or delivery to the game. */
 static void read_key(LPARAM param,int forward) {
     if (GetForegroundWindow()!=input_window ||
-        (device_seat<0 && (*(int*)0x77a920!=6 || *(int*)0x78a320!=2))) return;
+        (device_seat<0 && (*(int*)UG_DATA(0x77a920, 16)!=6 || *(int*)UG_DATA(0x78a320, 16)!=2))) return;
     RAWINPUT raw;
     UINT size=sizeof raw;
     if (GetRawInputData((HRAWINPUT)param,RID_INPUT,&raw,&size,sizeof(RAWINPUTHEADER))==(UINT)-1 ||
@@ -456,7 +457,7 @@ static void update_row_focus(BYTE *pkg,uint32_t key,uint32_t group,uint32_t sele
             ::"D"(objects[i]),"r"(script):"eax","ecx","edx","cc","memory");
 }
 static void focus(uint32_t hash) {
-    __asm__ volatile("pushl 0x73578c;movl $0x4f5ed0,%%edx;call *%%edx"
+    __asm__ volatile("pushl " UG_ASM(0x73578c, 8) ";movl $0x4f5ed0,%%edx;call *%%edx"
         :"+a"((const char*){selector}),"+c"(hash)::"edx","cc","memory");
 }
 static int row_number(uint32_t key) {
@@ -757,7 +758,7 @@ static void __attribute__((fastcall)) options_event(void *screen,void *unused,un
    independently. Use the local seat across all three paths. */
 static int direct_split;
 static int local_race_names(void) {
-    return *(int*)0x78a320 == 2 && (direct_split || *(int*)0x777b4c == 4);
+    return *(int*)UG_DATA(0x78a320, 16) == 2 && (direct_split || *(int*)UG_DATA(0x777b4c, 16) == 4);
 }
 
 __attribute__((used)) static const char *race_name(unsigned seat, const char *stock) {
@@ -780,7 +781,7 @@ __attribute__((used)) static int copy_local_name(char *destination, unsigned sea
 }
 __attribute__((naked)) static void driver_name(void) {
     __asm__ volatile("pushal\n pushl %esi\n leal 0x34(%ebx),%eax\n pushl %eax\n"
-                     "call _copy_local_name\n addl $8,%esp\n popal\n movl 0x7361c4,%eax\n ret\n");
+                     "call _copy_local_name\n addl $8,%esp\n popal\n movl " UG_ASM(0x7361c4, 8) ",%eax\n ret\n");
 }
 
 /* This standings path independently looks up a profile by the viewing
@@ -795,7 +796,7 @@ int install_split_race_names(int direct) {
     struct NameSite { BYTE *address; const char *expected; size_t size; BYTE opcode; void (*hook)(void); };
     const struct NameSite sites[] = {
         {(BYTE*)0x580a1d, "\xbf\x10\x00\x00\x00", 5, 0xe8, entry_name},
-        {(BYTE*)0x42b277, "\xa1\xc4\x61\x73\x00", 5, 0xe8, driver_name},
+        {(BYTE*)0x42b277, UG_LAYOUT("\xa1\xc4\x61\x73\x00", "\xa1\xbc\x61\x73\x00"), 5, 0xe8, driver_name},
         {(BYTE*)0x4a3a0f, "\x8b\x54\x24\x24\x8b\x42\x10", 7, 0xe9, standings_name},
     };
     direct_split = direct;

@@ -20,6 +20,8 @@ The build also downloads the pinned SDL 3.4.22 MinGW SDK and bundles its 32-bit 
 
 ## Test a build
 
+The package includes `scripts/NFSU.LocalCircuit.asi` and `scripts/NFSU.LocalCircuit.EU.dll`. Keep them together. The ASI checks the executable's section layout and contents at startup and loads the European implementation when appropriate. A different PE timestamp, checksum or appended data can change the whole-file hash while preserving a supported layout. Builds with different game code or data need a separate compatibility check.
+
 Extract your built ZIP beside `Speed.exe` in the game copy you want to play. Keeping a separate clean install allows you to rebuild again using the original game assets. Launch the modified copy normally for the menu flow or start a two-player Circuit test directly:
 
 ```powershell
