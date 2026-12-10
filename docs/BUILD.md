@@ -16,6 +16,8 @@ The finished package is **`build\NFSU1-SplitScreenMod.zip`**. Packaging download
 
 Omit `-Package` to build just the plugin and modified game resources in `build\mod\`.
 
+The build also downloads the pinned SDL 3.4.22 MinGW SDK and bundles its 32-bit controller runtime and license. To build offline, set `NFSU_SDL3_ARCHIVE` to the local path of `SDL3-devel-3.4.22-mingw.tar.gz`.
+
 ## Test a build
 
 Extract your built ZIP beside `Speed.exe` in the game copy you want to play. Keeping a separate clean install allows you to rebuild again using the original game assets. Launch the modified copy normally for the menu flow or start a two-player Circuit test directly:

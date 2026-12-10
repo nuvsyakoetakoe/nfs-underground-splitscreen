@@ -1,11 +1,14 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <xinput.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "local_camera.h"
+#include "gamepads.h"
 #include "split_options.h"
 
 /* Event layout used by Underground 1.4 between scanning and dispatch. */
@@ -116,7 +119,7 @@ static int route_input(void) {
         int pad_connected = 0;
         if (pid == GetCurrentProcessId()) {
             if (ports[p] == PORT_KEYBOARD || ports[p] == PORT_RAW_KEYBOARD) c = keyboard(p, ports[p]);
-            else if (ports[p] >= 0 && XInputGetState(ports[p], &s) == ERROR_SUCCESS) {
+            else if (ports[p] >= 0 && split_pad_state(ports[p], &s)) {
                 pad_connected = 1;
                 c = gamepad(&s.Gamepad);
             }
@@ -139,6 +142,8 @@ static int route_input(void) {
             if ((actions[a] == CAMERA && !c.value[a]) ||
                 (a >= 4 && previous[p][a] == c.value[a] && last_context[p][a] == event->context))
                 q->count = before;
+            else if (actions[a]==CAMERA && camera_cycle_closer(p))
+                q->count = before;
             previous[p][a] = c.value[a];
             last_context[p][a] = event->context;
         }
@@ -158,17 +163,100 @@ static void write_call(BYTE *site, const void *target) {
     memcpy(site + 1, &relative, sizeof relative);
 }
 
+/* The bundled Widescreen Fix already selects keyboard vs. gamepad. Change
+   only its in-memory gamepad family, using the checked 1.4 bundle ABI. */
+static void prompt_family(int family) {
+    static int *mode;
+    if (!mode) {
+        BYTE *module=(BYTE*)GetModuleHandleW(L"NFSUnderground.WidescreenFix.asi");
+        if (!module) return;
+        IMAGE_NT_HEADERS *pe=(IMAGE_NT_HEADERS*)(module+((IMAGE_DOS_HEADER*)module)->e_lfanew);
+        if (pe->FileHeader.TimeDateStamp!=0x6aa9b331 || pe->OptionalHeader.SizeOfImage!=0x1b6000)
+            return;
+        /* The glyph lookup reads its selected family with MOV EAX,[addr]. */
+        if (module[0x2fb7b]!=0xa1 || *(int**)(module+0x2fb7c)!=(int*)(module+0x170b7c))
+            return;
+        mode=(int*)(module+0x170b7c);
+    }
+    if (*mode==1 || *mode==2) *mode=family;
+}
+
+typedef struct {
+    IDirectInputDevice8A *device;
+    DWORD product;
+    BYTE previous[12];
+    DWORD pov;
+    LONG x,y;
+} MenuPad;
+
+static DWORD product_id(IDirectInputDevice8A *device) {
+    DIPROPDWORD prop={.diph={sizeof(prop),sizeof(prop.diph),0,DIPH_DEVICE}};
+    if (SUCCEEDED(device->lpVtbl->GetProperty(device,DIPROP_VIDPID,&prop.diph)))
+        return prop.dwData;
+    DIDEVICEINSTANCEA info={.dwSize=sizeof(info)};
+    if (SUCCEEDED(device->lpVtbl->GetDeviceInfo(device,&info))) return info.guidProduct.Data1;
+    return 0;
+}
+
+static void menu_buttons(BYTE *buttons) {
+    /* DirectInput lists Sony face buttons west, south, east, north.
+       Widescreen Fix consumes south, east, west, north, LB/RB, View/Start, L3/R3. */
+    BYTE raw[12];
+    memcpy(raw,buttons,sizeof raw);
+    static const BYTE source[]={1,2,0,3,4,5,8,9,10,11};
+    for (unsigned i=0;i<sizeof source;++i) buttons[i]=raw[source[i]];
+    buttons[10]=buttons[11]=0;
+}
+
+static HRESULT __stdcall read_menu_pad(IDirectInputDevice8A *device,DIJOYSTATE2 *state) {
+    HRESULT hr=device->lpVtbl->GetDeviceState(device,sizeof(*state),state);
+    if (FAILED(hr)) return hr;
+    static MenuPad pads[2];
+    MenuPad *pad=&pads[(uintptr_t)state==0x71d9b8];
+    if (pad->device!=device) {
+        *pad=(MenuPad){.device=device,.product=product_id(device),.pov=0xffffffff};
+    }
+    int sony=LOWORD(pad->product)==0x054c;
+    int activity=state->rgdwPOV[0]!=pad->pov && LOWORD(state->rgdwPOV[0])!=0xffff;
+    for (unsigned i=0;i<sizeof pad->previous;++i)
+        if ((state->rgbButtons[i] & ~pad->previous[i]) & 0x80) activity=1;
+    if ((abs(state->lX)>4500 && abs(pad->x)<=4500) ||
+        (abs(state->lY)>4500 && abs(pad->y)<=4500)) activity=1;
+    if (activity) prompt_family(sony ? 2 : 1);
+    memcpy(pad->previous,state->rgbButtons,sizeof pad->previous);
+    pad->pov=state->rgdwPOV[0]; pad->x=state->lX; pad->y=state->lY;
+    int flow=*(int*)0x77a920;
+    const int *race=*(int**)0x7361f0;
+    if (sony && (HIWORD(pad->product)==0x0ce6 || HIWORD(pad->product)==0x0df2) &&
+        (flow==3 || (flow==6 && race && *race==5)))
+        menu_buttons(state->rgbButtons);
+    return hr;
+}
+
 int install_local_input(void) {
     BYTE *site = (BYTE *)0x573fb4;
     BYTE *pad = (BYTE *)0x4074d0;
     if (memcmp(site, "\xa1\x78\xb5\x73\x00", 5) ||
         memcmp(pad, "\x8a\x86\x64\x02\x00\x00", 6)) return 0;
-    DWORD old, pad_old;
+    BYTE *read=(BYTE*)0x4193ab;
+    if (memcmp(read,"\x68\x10\x01\x00\x00\x50\xff\x51\x24",9)) return 0;
+    DWORD old, pad_old, read_old;
     if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) return 0;
     if (!VirtualProtect(pad, 6, PAGE_EXECUTE_READWRITE, &pad_old)) {
         VirtualProtect(site, 5, old, &old);
         return 0;
     }
+    if (!VirtualProtect(read,9,PAGE_EXECUTE_READWRITE,&read_old)) {
+        VirtualProtect(pad,6,pad_old,&pad_old);
+        VirtualProtect(site,5,old,&old);
+        return 0;
+    }
+    /* The destination is already on the stack, EAX holds the device. */
+    read[0]=0x50;
+    write_call(read+1,read_menu_pad);
+    memset(read+6,0x90,3);
+    FlushInstructionCache(GetCurrentProcess(),read,9);
+    VirtualProtect(read,9,read_old,&read_old);
     write_call(pad, finish_pad_buttons);
     pad[5] = 0x90;
     write_call(site, route_input);

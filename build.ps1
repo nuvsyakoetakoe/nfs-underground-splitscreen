@@ -25,7 +25,9 @@ try {
     foreach ($folder in 'scripts', 'FrontEnd', 'fx') {
         [IO.Directory]::CreateDirectory((Join-Path $output $folder)) | Out-Null
     }
-    & $compiler cc -target x86-windows-gnu -O2 -Wall -shared src/circuit.c src/world_views.c src/local_input.c src/local_camera.c src/local_menu.c src/local_garage.c src/split_options.c -lcfgmgr32 -lcomctl32 -lxinput9_1_0 -o build/NFSU.LocalCircuit.asi
+    & $python src/build_sdl.py $output
+    if ($LASTEXITCODE) { throw 'SDL3 setup failed' }
+    & $compiler cc -target x86-windows-gnu -O2 -Wall -shared src/circuit.c src/world_views.c src/local_input.c src/gamepads.c -Ibuild/sdl3/include build/sdl3/libSDL3.dll.a src/local_camera.c src/local_menu.c src/local_garage.c src/split_options.c -lcfgmgr32 -lcomctl32 -lxinput9_1_0 -o build/NFSU.LocalCircuit.asi
     if ($LASTEXITCODE) { throw 'ASI compilation failed' }
     & $python src/build_menu.py $game $output
     if ($LASTEXITCODE) { throw 'Front-end build failed' }

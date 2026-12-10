@@ -1,0 +1,14 @@
+#ifndef GAMEPADS_H
+#define GAMEPADS_H
+#include <windows.h>
+#include <xinput.h>
+#include <stdint.h>
+
+enum { XINPUT_PORTS = 4, EXTRA_PADS = 16, PAD_PORTS = XINPUT_PORTS + EXTRA_PADS };
+uint64_t path_hash(const wchar_t *path);
+void gamepads_scan(const RAWINPUTDEVICELIST *list, UINT count);
+const char *extra_pad_id(int slot);
+const char *extra_pad_name(int slot);
+int extra_pad_connected(int slot);
+int split_pad_state(int port, XINPUT_STATE *state);
+#endif

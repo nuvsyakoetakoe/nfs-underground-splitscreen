@@ -15,8 +15,24 @@ typedef struct {
     int mode;
 } Orbit;
 static Orbit orbit[2];
+static int active;
+enum { CLOSE_CHASE = 1 };
+static void *closer_mover[2];
+
+/* Insert one selection after the native close chase view. Keep the mover in
+   its native mode so damping, collision response and look-back still run. */
+int camera_cycle_closer(int seat) {
+    char *player=((char **)0x7361bc)[seat];
+    char *mover=player ? *(char **)(player+0x27c) : NULL;
+    if (active && mover && *(int*)(mover+0x40)==CLOSE_CHASE && closer_mover[seat]!=mover) {
+        closer_mover[seat]=mover;
+        return 1;
+    }
+    closer_mover[seat]=NULL;
+    return 0;
+}
 static int mouse_seat;
-static int active, mouse_enabled, mouse_x, mouse_y;
+static int mouse_enabled, mouse_x, mouse_y;
 static float frequency, mouse_speed, stick_speed, timeout, return_speed;
 static int enabled, invert, horizontal;
 
@@ -45,9 +61,53 @@ void camera_stick(int seat, short x, short y) {
     orbit[seat].stick_y = horizontal ? 0 : stick_axis(y);
 }
 
+/* Keep the outgoing pose relative to the moving car. A quick second press
+   starts the next transition from the pose that was actually displayed. */
+typedef struct {
+    void *owner;
+    int selected;
+    float elapsed;
+    float last_eye[3], last_target[3];
+    float start_eye[3], start_target[3];
+} ChaseTransition;
+static ChaseTransition chase[2];
+
+static void update_chase(int seat, void *mover, char *car, int selected,
+                         float dt, float *eye, float *target) {
+    ChaseTransition *t=&chase[seat];
+    const float duration=0.60f;
+    if (!car || *((BYTE *)mover+0x45)) {
+        t->owner=NULL;
+        return;
+    }
+    const float *position=(const float *)(car+0x50);
+    if (t->owner!=mover) {
+        t->owner=mover;
+        t->selected=selected;
+        t->elapsed=duration;
+    } else if (t->selected!=selected) {
+        memcpy(t->start_eye,t->last_eye,sizeof t->start_eye);
+        memcpy(t->start_target,t->last_target,sizeof t->start_target);
+        t->selected=selected;
+        t->elapsed=0;
+    }
+    t->elapsed=fminf(duration,t->elapsed+dt);
+    float u=t->elapsed/duration;
+    float remaining=1-u*u*(3-2*u);
+    for (int axis=0;axis<3;++axis) {
+        if (selected) eye[axis]=target[axis]+0.80f*(eye[axis]-target[axis]);
+        if (t->elapsed<duration) {
+            eye[axis]+=remaining*(position[axis]+t->start_eye[axis]-eye[axis]);
+            target[axis]+=remaining*(position[axis]+t->start_target[axis]-target[axis]);
+        }
+        t->last_eye[axis]=eye[axis]-position[axis];
+        t->last_target[axis]=target[axis]-position[axis];
+    }
+}
+
 /* Called at the chase camera's final eye/target calculation. Returning zero
    hands the original call (including Widescreen Fix) its untouched registers. */
-__attribute__((used)) static int orbit_camera(void *mover, const float *target, float *eye) {
+__attribute__((used)) static int orbit_camera(void *mover, float *target, float *eye) {
     if (!active) return 0;
     for (int seat = 0; seat < 2; ++seat) {
         char *player = ((char **)0x7361bc)[seat];
@@ -67,7 +127,12 @@ __attribute__((used)) static int orbit_camera(void *mover, const float *target, 
             o->owner = mover; o->mode = mode;
             o->yaw = o->pitch = o->idle = 0;
         }
-        if (!enabled || (mode != 0 && mode != 1) || *((BYTE *)mover + 0x45)) break;
+        char *car = *(char **)(player + 4);
+        int selected = closer_mover[seat]==mover && mode==CLOSE_CHASE;
+        if (!enabled || (mode != 0 && mode != 1) || *((BYTE *)mover + 0x45)) {
+            update_chase(seat,mover,car,selected,dt,eye,target);
+            break;
+        }
 
         float dx = -mouse_speed * mx - stick_speed * o->stick_x * dt;
         float dy = mouse_speed * my - stick_speed * o->stick_y * dt;
@@ -77,7 +142,6 @@ __attribute__((used)) static int orbit_camera(void *mover, const float *target, 
             o->idle = 0;
         } else {
             o->idle += dt;
-            char *car = *(char **)(player + 4);
             if (o->idle >= timeout && car && fabsf(*(float *)(car + 0x3d0)) > 0.5f) {
                 float decay = expf(-return_speed * dt);
                 o->yaw *= decay; o->pitch *= decay;
@@ -93,6 +157,7 @@ __attribute__((used)) static int orbit_camera(void *mover, const float *target, 
             eye[1] = target[1] + radius*cosf(pitch)*sinf(yaw);
             eye[2] = target[2] + radius*sinf(pitch);
         }
+        update_chase(seat,mover,car,selected,dt,eye,target);
         break;
     }
     return 1;
@@ -157,6 +222,11 @@ void camera_begin_input(int focused, int keyboard_seat) {
 }
 
 void camera_end_input(void) {
+    const int *race=*(int**)0x7361f0;
+    if (*(int*)0x77a920!=6 || !race || *race!=5) {
+        memset(closer_mover,0,sizeof closer_mover);
+        memset(chase,0,sizeof chase);
+    }
     if (!active) return;
     active = mouse_enabled = mouse_x = mouse_y = 0;
     memset(orbit,0,sizeof orbit);

@@ -15,6 +15,7 @@ CMAPI CONFIGRET WINAPI CM_Get_Device_Interface_PropertyW(PCWSTR, const DEVPROPKE
 #include <string.h>
 #include <wchar.h>
 #include "split_options.h"
+#include "gamepads.h"
 
 /* The profile and race entry each reserve 16 bytes for a driver name. */
 typedef struct {
@@ -34,7 +35,13 @@ typedef struct { HANDLE handle; char id[32]; unsigned group; BYTE down[256]; } K
 static Keyboard keyboards[32];
 static unsigned keyboard_count;
 static const char *pad_ids[] = {"Pad1", "Pad2", "Pad3", "Pad4"};
-static BYTE pads[4];
+static BYTE pads[XINPUT_PORTS];
+static int pad_present(int port) {
+    return port<XINPUT_PORTS ? pads[port] : extra_pad_connected(port-XINPUT_PORTS);
+}
+static const char *pad_id(int port) {
+    return port<XINPUT_PORTS ? pad_ids[port] : extra_pad_id(port-XINPUT_PORTS);
+}
 static int editing_seat = -1;
 static char editing_name[SPLIT_NAME_BYTES];
 static DWORD ignore_until;
@@ -101,7 +108,7 @@ static RAWINPUTDEVICELIST *last_raw;
 static UINT last_raw_count;
 static int devices_changed = 1;
 
-static uint64_t path_hash(const wchar_t *path) {
+uint64_t path_hash(const wchar_t *path) {
     uint64_t hash=14695981039346656037ULL;
     for (; *path; ++path) hash=(hash ^ (unsigned)*path)*1099511628211ULL;
     return hash;
@@ -150,6 +157,7 @@ static void enumerate_devices(void) {
     RAWINPUTDEVICELIST *list=calloc(n?n:1,sizeof(*list));
     if (!list) return;
     UINT got=GetRawInputDeviceList(list,&n,sizeof(*list));
+    if (got!=(UINT)-1) gamepads_scan(list,got);
     if (got==(UINT)-1 || (!devices_changed && got==last_raw_count &&
                           (!got || !memcmp(list,last_raw,got*sizeof(*list))))) {
         free(list);
@@ -369,7 +377,7 @@ BYTE split_key(int seat,int port,unsigned vk) {
     return 0;
 }
 static int fixed_port(const char *id) {
-    for (int i=0;i<4;++i) if (!strcmp(id,pad_ids[i])) return i;
+    for (int i=0;i<PAD_PORTS;++i) if (id[0] && !strcmp(id,pad_id(i))) return i;
     if (!strcmp(id,"Keyboard")) return PORT_KEYBOARD;
     if (!strncmp(id,"Key",3)) return PORT_RAW_KEYBOARD;
     return PORT_UNAVAILABLE;
@@ -380,7 +388,8 @@ void split_assign_devices(int ports[2]) {
     enumerate_devices();
     char layout[16]={0};
     GetEnvironmentVariableA("NFSU_INPUT_LAYOUT",layout,sizeof layout);
-    int count=pads[0]+pads[1]+pads[2]+pads[3];
+    int count=0;
+    for (int i=0;i<PAD_PORTS;++i) count+=pad_present(i);
     int force_pads=!strcmp(layout,"TwoPads");
     int force_keys=!strcmp(layout,"KeyboardPad");
     for (int p=0;p<2;++p) ports[p]=fixed_port(saved.devices[p]);
@@ -392,7 +401,7 @@ void split_assign_devices(int ports[2]) {
             ports[p]=PORT_KEYBOARD;
             continue;
         }
-        for (int i=0;i<4;++i) if (pads[i] && i!=other) {ports[p]=i;break;}
+        for (int i=0;i<PAD_PORTS;++i) if (pad_present(i) && i!=other) {ports[p]=i;break;}
         if (ports[p]!=PORT_UNAVAILABLE) continue;
         if (other>=0 && !force_pads) ports[p]=PORT_KEYBOARD;
         else for (int i=0;i<4;++i) if (i!=other) {ports[p]=i;break;}
@@ -462,6 +471,17 @@ static int offers_keyboard(const PhysicalInput *device) {
 }
 static void device_label(const char *id,char *out,size_t size) {
     int p=fixed_port(id);
+    if (!strncmp(id,"DS",2) || !strncmp(id,"GP",2)) {
+        const char *name=p>=XINPUT_PORTS ? extra_pad_name(p-XINPUT_PORTS) :
+                         !strncmp(id,"DS",2) ? "DualSense USB":"Gamepad";
+        int twins=0;
+        for (int i=0;i<EXTRA_PADS;++i)
+            if (extra_pad_connected(i) && !strcmp(extra_pad_name(i),name)) ++twins;
+        if (p<XINPUT_PORTS || !pad_present(p)) snprintf(out,size,"%s (disconnected)",name);
+        else if (twins>1) snprintf(out,size,"%s %d",name,p-XINPUT_PORTS+1);
+        else snprintf(out,size,"%s",name);
+        return;
+    }
     if (p>=0) {
         const PhysicalInput *match=NULL;
         unsigned candidates=0;
@@ -485,7 +505,7 @@ static void device_label(const char *id,char *out,size_t size) {
     } else if (p==PORT_RAW_KEYBOARD) snprintf(out,size,"Keyboard (disconnected)");
     else snprintf(out,size,"%s",p==PORT_KEYBOARD?"Keyboard":"Auto");
 }
-static const char *choices[MAX_PHYSICAL+6];
+static const char *choices[MAX_PHYSICAL+2+PAD_PORTS];
 static unsigned choice_count, first_choice, visible_choices;
 static int more_devices;
 static void set_visible(unsigned count) {
@@ -508,7 +528,7 @@ static void device_choices(void) {
         PhysicalInput *device=&physical[i];
         if (raw_available && offers_keyboard(device)) choices[choice_count++]=keyboards[device->key].id;
     }
-    for (int i=0;i<4;++i) if (pads[i]) choices[choice_count++]=pad_ids[i];
+    for (int i=0;i<PAD_PORTS;++i) if (pad_present(i)) choices[choice_count++]=pad_id(i);
     if (first_choice>=choice_count) first_choice=0;
     more_devices=choice_count>10;
     visible_choices=choice_count-first_choice;
@@ -642,11 +662,11 @@ static void close_page(void) {
 void split_device_tick(void) {
     if (!page) return;
     if (device_seat>=0) {
-        static WORD previous[4];
-        for (int i=0;i<4;++i) if (pads[i]) {
+        static WORD previous[PAD_PORTS];
+        for (int i=0;i<PAD_PORTS;++i) if (pad_present(i)) {
             XINPUT_STATE state={0};
-            if (XInputGetState(i,&state)==ERROR_SUCCESS && (state.Gamepad.wButtons & ~previous[i])) {
-                strcpy(identified,pad_ids[i]);
+            if (split_pad_state(i,&state) && (state.Gamepad.wButtons & ~previous[i])) {
+                strcpy(identified,pad_id(i));
                 page_dirty=1;
             }
             previous[i]=state.Gamepad.wButtons;
