@@ -189,6 +189,12 @@ static float setting(const char *ini, const char *key, const char *fallback) {
     return strtof(value,NULL);
 }
 
+int camera_sites_match(void) {
+    return !memcmp((void *)0x48c171, "\x8b\x43\x10\x50", 4) &&
+           !memcmp((void *)0x413187, "\xe8\x14\x00\x00\x00", 5) &&
+           !memcmp((void *)0x48c165, "\x8d\xb4\x24\xd4\x00\x00\x00", 7);
+}
+
 static int install_camera(void) {
     char ini[MAX_PATH];
     DWORD len = GetModuleFileNameA(NULL,ini,sizeof ini);

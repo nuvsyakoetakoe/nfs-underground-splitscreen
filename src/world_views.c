@@ -1,4 +1,5 @@
 #include "game_layout.h"
+#include "diagnostics.h"
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
@@ -533,8 +534,11 @@ static HRESULT WINAPI compile_effect(void *device, const char *src, UINT size,
         void *buffer = *errors;
         void **vtable = *(void ***)buffer;
         const char *message = ((const char *(WINAPI *)(void *))vtable[3])(buffer);
-        FILE *f = fopen("SplitScreen-shaders.log", "a");
-        if (f) { fprintf(f, "%s\n", message); fclose(f); }
+        split_log("Shader compilation failed (0x%08lx): %s",(DWORD)hr,message ? message : "(no details)");
+        if (render_diagnostics && message) {
+            FILE *f = fopen("SplitScreen-shaders.log", "a");
+            if (f) { fprintf(f, "%s\n", message); fclose(f); }
+        }
     }
     return hr;
 }
@@ -591,9 +595,9 @@ __attribute__((naked)) static void crowd_detail_mode(void) {
                      "2: movb $0,0x23(%esp)\n 1: popfl\n ret\n");
 }
 
-static int install_race_detail(void) {
+static int install_race_detail(int apply) {
     struct Site { BYTE *addr; const char *original; size_t length; void (*target)(void); } sites[] = {
-        {(BYTE *)0x56d972, UG_LAYOUT("\x83\x3d\xa0\x64\x73\x00\x03", "\x83\x3d\x98\x64\x73\x00\x03"), 7, car_detail_mode},
+        {game_sites.detail, UG_LAYOUT("\x83\x3d\xa0\x64\x73\x00\x03", "\x83\x3d\x98\x64\x73\x00\x03"), 7, car_detail_mode},
         {(BYTE *)0x56dc56, UG_LAYOUT("\x83\x3d\xa0\x64\x73\x00\x03", "\x83\x3d\x98\x64\x73\x00\x03"), 7, car_detail_mode},
         {(BYTE *)0x592126, "\x0f\x94\x44\x24\x1b", 5, crowd_detail_mode},
         {(BYTE *)0x56e15d, "\x8b\x47\x04\x85\xc0", 5, trace_selected_mesh},
@@ -601,6 +605,7 @@ static int install_race_detail(void) {
     unsigned count = render_diagnostics ? 4 : 3;
     for (unsigned i = 0; i < count; ++i)
         if (memcmp(sites[i].addr, sites[i].original, sites[i].length)) return 0;
+    if (!apply) return 1;
     DWORD old[4];
     for (unsigned i = 0; i < count; ++i) {
         if (VirtualProtect(sites[i].addr, sites[i].length, PAGE_EXECUTE_READWRITE, &old[i])) continue;
@@ -626,7 +631,7 @@ static int install_race_detail(void) {
     return 1;
 }
 
-int install_world_views(void) {
+int install_world_views(int apply) {
     char diagnostics[2];
     render_diagnostics = GetEnvironmentVariableA("NFSU_RENDER_DIAGNOSTICS", diagnostics, sizeof diagnostics) == 1 &&
                          diagnostics[0] == '1';
@@ -641,7 +646,7 @@ int install_world_views(void) {
         {0x40df29, (void (*)(void))multiply_camera, 0x5ac69c}
     };
     if (memcmp((void *)0x409b5d, "\x83\xfb\x01\x0f\x8e", 5)) return 0;
-    BYTE *car_owner = (BYTE *)0x570de6;
+    BYTE *car_owner = game_sites.reflection;
     if (memcmp(car_owner, UG_LAYOUT("\x8b\x46\x04\x8b\x3d\x10\xa4\x78\x00", "\x8b\x46\x04\x8b\x3d\x00\xa4\x78\x00"), 9)) return 0;
     for (unsigned i = 0; i < sizeof calls / sizeof calls[0]; ++i) {
         uintptr_t site = calls[i].site;
@@ -656,7 +661,8 @@ int install_world_views(void) {
             memcmp(site+2, "\xbc\x00\x00\x00", 4)) return 0;
     }
 
-    if (!install_race_detail()) return 0;
+    if (!install_race_detail(apply)) return 0;
+    if (!apply) return 1;
     DWORD old;
     BYTE *page = (BYTE *)0x409000;
     if (!VirtualProtect(page, 0x9000, PAGE_EXECUTE_READWRITE, &old)) return 0;

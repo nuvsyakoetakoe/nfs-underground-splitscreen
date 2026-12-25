@@ -17,11 +17,13 @@ CMAPI CONFIGRET WINAPI CM_Get_Device_Interface_PropertyW(PCWSTR, const DEVPROPKE
 #include <wchar.h>
 #include "split_options.h"
 #include "gamepads.h"
+#include "diagnostics.h"
 
 /* The profile and race entry each reserve 16 bytes for a driver name. */
 typedef struct {
     char names[2][SPLIT_NAME_BYTES];
     char devices[2][32];  /* Auto, Pad1..4 or a hash of a raw keyboard's Windows path. */
+    int vibration[2];
 } Settings;
 static Settings saved, draft;
 static wchar_t ini[MAX_PATH];
@@ -67,11 +69,16 @@ static void load_settings(void) {
             saved.names[p][0] = 0;
         WideCharToMultiByte(CP_ACP,0,device,-1,saved.devices[p],32,NULL,NULL);
         if (!saved.devices[p][0]) strcpy(saved.devices[p],"Auto");
+        saved.vibration[p] = GetPrivateProfileIntW(section,L"Vibration",1,ini)!=0;
     }
 }
 const char *split_nickname(int seat) {
     load_settings();
     return saved.names[seat][0] ? saved.names[seat] : seat ? "Player 2" : "Player 1";
+}
+int split_vibration_enabled(int seat) {
+    load_settings();
+    return saved.vibration[seat];
 }
 static int save_settings(void) {
     wchar_t temp[MAX_PATH];
@@ -83,8 +90,9 @@ static int save_settings(void) {
         MultiByteToWideChar(CP_ACP,0,draft.names[p],-1,names[p],32);
         MultiByteToWideChar(CP_ACP,0,draft.devices[p],-1,devices[p],32);
     }
-    int length=swprintf(text,300,L"\xfeff[Player1]\r\nNickname=%ls\r\nDevice=%ls\r\n"
-        L"[Player2]\r\nNickname=%ls\r\nDevice=%ls\r\n",names[0],devices[0],names[1],devices[1]);
+    int length=swprintf(text,300,L"\xfeff[Player1]\r\nNickname=%ls\r\nDevice=%ls\r\nVibration=%d\r\n"
+        L"[Player2]\r\nNickname=%ls\r\nDevice=%ls\r\nVibration=%d\r\n",
+        names[0],devices[0],draft.vibration[0],names[1],devices[1],draft.vibration[1]);
     DWORD wrote, size=(DWORD)length*sizeof(wchar_t);
     int ok=length>0 && WriteFile(f,text,size,&wrote,NULL) && wrote==size && FlushFileBuffers(f);
     CloseHandle(f);
@@ -93,6 +101,8 @@ static int save_settings(void) {
         return 0;
     }
     saved=draft;
+    split_log("Player settings saved: P1=%s P2=%s vibration=%d,%d",
+        saved.devices[0],saved.devices[1],saved.vibration[0],saved.vibration[1]);
     return 1;
 }
 
@@ -150,9 +160,28 @@ static void describe_interface(const wchar_t *path, GUID *container, char model[
         snprintf(model,96,"%s",encoded);
 }
 
-static void enumerate_devices(void) {
+static void scan_xinput(void) {
     XINPUT_STATE state;
-    for (int i=0; i<4; ++i) pads[i]=XInputGetState(i,&state)==ERROR_SUCCESS;
+    static int scanned;
+    for (int i=0; i<XINPUT_PORTS; ++i) {
+        int connected=XInputGetState(i,&state)==ERROR_SUCCESS;
+        if (!scanned || pads[i]!=connected)
+            split_log("XInput Pad%d %s",i+1,connected ? "connected" : "disconnected");
+        pads[i]=connected;
+    }
+    scanned=1;
+}
+
+void split_log_menu_ports(void) {
+    static DWORD next_poll;
+    DWORD now=GetTickCount();
+    if (next_poll && (LONG)(now-next_poll)<0) return;
+    next_poll=now+1000;
+    scan_xinput();
+}
+
+static void enumerate_devices(void) {
+    scan_xinput();
     UINT n=0;
     if (GetRawInputDeviceList(NULL,&n,sizeof(RAWINPUTDEVICELIST))==(UINT)-1) return;
     RAWINPUTDEVICELIST *list=calloc(n?n:1,sizeof(*list));
@@ -407,6 +436,11 @@ void split_assign_devices(int ports[2]) {
         if (other>=0 && !force_pads) ports[p]=PORT_KEYBOARD;
         else for (int i=0;i<4;++i) if (i!=other) {ports[p]=i;break;}
     }
+    for (int p=0;p<2;++p)
+        split_log("P%d device configured=%s resolved=%s port=%d vibration=%d",
+            p+1,saved.devices[p],ports[p]>=0 ? pad_id(ports[p]) :
+            ports[p]==PORT_KEYBOARD ? "Keyboard" :
+            ports[p]==PORT_RAW_KEYBOARD ? "Raw keyboard" : "Unavailable",ports[p],saved.vibration[p]);
 }
 /* Native selector state. The menu owns both the button array and its objects. */
 enum { OPTIONS_BUTTON=0x4236a077, TITLE=0x5b9d88b9, DESCRIPTION=0x446044e3 };
@@ -741,7 +775,8 @@ static void __attribute__((fastcall)) options_event(void *screen,void *unused,un
             return;
         }
     } else if (key==OPTIONS_BUTTON && msg==accept) {
-        if (open_page()) page_owner=screen;
+        if (open_page()) { page_owner=screen; split_log("Split Screen Options opened"); }
+        else split_log("Split Screen Options could not open");
         return;
     }
     ((MenuEvent)0x4d4610)(screen,msg,sender,a,b);
@@ -792,16 +827,17 @@ __attribute__((naked)) static void standings_name(void) {
                      "1: movl 0x24(%esp),%edx\n movl 0x10(%edx),%eax\n pushl $0x4a3a16\n ret\n");
 }
 
-int install_split_race_names(int direct) {
+int install_split_race_names(int direct, int apply) {
     struct NameSite { BYTE *address; const char *expected; size_t size; BYTE opcode; void (*hook)(void); };
     const struct NameSite sites[] = {
         {(BYTE*)0x580a1d, "\xbf\x10\x00\x00\x00", 5, 0xe8, entry_name},
-        {(BYTE*)0x42b277, UG_LAYOUT("\xa1\xc4\x61\x73\x00", "\xa1\xbc\x61\x73\x00"), 5, 0xe8, driver_name},
+        {game_sites.driver, UG_LAYOUT("\xa1\xc4\x61\x73\x00", "\xa1\xbc\x61\x73\x00"), 5, 0xe8, driver_name},
         {(BYTE*)0x4a3a0f, "\x8b\x54\x24\x24\x8b\x42\x10", 7, 0xe9, standings_name},
     };
-    direct_split = direct;
     for (unsigned i=0; i<sizeof sites/sizeof sites[0]; ++i)
         if (memcmp(sites[i].address,sites[i].expected,sites[i].size)) return 0;
+    if (!apply) return 1;
+    direct_split = direct;
     for (unsigned i=0; i<sizeof sites/sizeof sites[0]; ++i) {
         const struct NameSite *site = &sites[i];
         DWORD old;
@@ -815,12 +851,13 @@ int install_split_race_names(int direct) {
     }
     return 1;
 }
-int install_split_options(void) {
+int install_split_options(int apply) {
     MenuEvent *main_dispatch=(MenuEvent*)0x6c6154;
     MenuEvent *dispatch=(MenuEvent*)0x6c3e54;
     MenuDestructor *destructor=(MenuDestructor*)0x6c3e4c;
     if (*main_dispatch!=(MenuEvent)0x4b3240 || *dispatch!=(MenuEvent)0x4d4610 ||
         *destructor!=(MenuDestructor)0x4d42f0) return 0;
+    if (!apply) return 1;
     DWORD old;
     if (!VirtualProtect(main_dispatch,sizeof *main_dispatch,PAGE_READWRITE,&old)) return 0;
     *main_dispatch=(MenuEvent)main_event;

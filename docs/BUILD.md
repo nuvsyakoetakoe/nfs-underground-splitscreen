@@ -20,7 +20,9 @@ The build also downloads the pinned SDL 3.4.22 MinGW SDK and bundles its 32-bit 
 
 ## Test a build
 
-The package includes `scripts/NFSU.LocalCircuit.asi` and `scripts/NFSU.LocalCircuit.EU.dll`. Keep them together. The ASI checks the executable's section layout and contents at startup and loads the European implementation when appropriate. A different PE timestamp, checksum or appended data can change the whole-file hash while preserving a supported layout. Builds with different game code or data need a separate compatibility check.
+Keep `scripts/NFSU.LocalCircuit.asi` and `scripts/NFSU.LocalCircuit.EU.dll` from the same build together. At startup the ASI scans the loaded code for five instruction patterns covering scenery, driver names, input, reflections and car detail. Each pattern must occur once, and all five references must agree on the US or European data layout.
+
+The mod checks the required patch sites before installing its hooks. Other calls and return addresses still depend on the PC 1.4 memory map. An executable with changes elsewhere can pass these checks, so test the menu and a two-player race on each new build.
 
 Extract your built ZIP beside `Speed.exe` in the game copy you want to play. Keeping a separate clean install allows you to rebuild again using the original game assets. Launch the modified copy normally for the menu flow or start a two-player Circuit test directly:
 

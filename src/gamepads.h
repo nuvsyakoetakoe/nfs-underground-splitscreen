@@ -11,4 +11,5 @@ const char *extra_pad_id(int slot);
 const char *extra_pad_name(int slot);
 int extra_pad_connected(int slot);
 int split_pad_state(int port, XINPUT_STATE *state);
+int split_pad_rumble(int port, WORD low, WORD high, DWORD duration);
 #endif

@@ -1,5 +1,6 @@
 #include <SDL3/SDL.h>
 #include "gamepads.h"
+#include "diagnostics.h"
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -96,7 +97,13 @@ static void open_pad(SDL_JoystickID instance,const RAWINPUTDEVICELIST *list,UINT
         if (!slots[i].id[0] && free_slot<0) free_slot=i;
     }
     if (free_slot<0) free_slot=disconnected;
-    if (free_slot>=0) slots[free_slot]=next;
+    if (free_slot>=0) {
+        slots[free_slot]=next;
+        split_log("SDL3 connected port=%d id=%s name=%s vid=%04x pid=%04x mapped=%d rumble=%d",
+            free_slot+XINPUT_PORTS, next.id, next.name, SDL_GetJoystickVendor(stick),
+            SDL_GetJoystickProduct(stick), mapped!=NULL,
+            SDL_GetBooleanProperty(SDL_GetJoystickProperties(stick), SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN, false));
+    }
     else close_pad(&next);
 }
 
@@ -110,14 +117,22 @@ void gamepads_scan(const RAWINPUTDEVICELIST *list,UINT count) {
         SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT,"0");
         SDL_SetHint(SDL_HINT_JOYSTICK_WGI,"0");
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX,"0");
-        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) return;
+        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+            static int reported;
+            if (!reported) { split_log("SDL3 initialization failed: %s", SDL_GetError()); reported=1; }
+            return;
+        }
         SDL_SetGamepadEventsEnabled(false);
         SDL_SetJoystickEventsEnabled(false);
         initialized=1;
+        split_log("SDL3 gamepad subsystem initialized");
     }
     SDL_UpdateJoysticks();
     for (int i=0;i<EXTRA_PADS;++i)
-        if (slots[i].stick && !SDL_JoystickConnected(slots[i].stick)) close_pad(&slots[i]);
+        if (slots[i].stick && !SDL_JoystickConnected(slots[i].stick)) {
+            split_log("SDL3 disconnected id=%s name=%s", slots[i].id, slots[i].name);
+            close_pad(&slots[i]);
+        }
     int n=0;
     SDL_JoystickID *ids=SDL_GetJoysticks(&n);
     for (int i=0;i<n;++i) open_pad(ids[i],list,count);
@@ -183,4 +198,21 @@ int split_pad_state(int port,XINPUT_STATE *state) {
     s->bLeftTrigger=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
     s->bRightTrigger=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
     return 1;
+}
+
+int split_pad_rumble(int port, WORD low, WORD high, DWORD duration) {
+    if (port<0 || port>=PAD_PORTS) return 0;
+    if (port<XINPUT_PORTS) {
+        XINPUT_VIBRATION effect = {low, high};
+        DWORD status=XInputSetState(port,&effect);
+        if (status!=ERROR_SUCCESS && (low || high))
+            split_log("XInput Pad%d rumble failed (Windows error %lu)",port+1,status);
+        return status==ERROR_SUCCESS;
+    }
+    Pad *p=&slots[port-XINPUT_PORTS];
+    if (!p->stick || !SDL_JoystickConnected(p->stick)) return 0;
+    int ok=p->mapped ? SDL_RumbleGamepad(p->mapped,low,high,duration) :
+                       SDL_RumbleJoystick(p->stick,low,high,duration);
+    if (!ok && (low || high)) split_log("SDL3 rumble failed id=%s: %s",p->id,SDL_GetError());
+    return ok;
 }

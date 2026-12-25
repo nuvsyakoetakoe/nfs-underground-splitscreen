@@ -5,6 +5,7 @@
 #include <string.h>
 #include "local_garage.h"
 #include "split_options.h"
+#include "diagnostics.h"
 #include <stdio.h>
 
 static unsigned char selected_cars[2][0x720] __attribute__((aligned(16)));
@@ -45,6 +46,7 @@ __attribute__((used)) static void show_player(CarSelector *screen) {
 }
 
 __attribute__((used)) static void start_session(void) {
+    split_log("Split Screen menu opened");
     if (!session_active) {
         saved_unlock = *(unsigned char *)UG_DATA(0x735ec1, 8);
         entry_selection = *(int *)UG_DATA(0x758c28, 16);
@@ -57,6 +59,7 @@ __attribute__((used)) static void start_session(void) {
 
 __attribute__((used)) static void end_session(void) {
     if (session_active) {
+        split_log("Split Screen menu session ended");
         *(unsigned char *)UG_DATA(0x735ec1, 8) = saved_unlock;
         garage_leave();
         *(int *)UG_DATA(0x758c28, 16) = entry_selection;
@@ -96,6 +99,7 @@ __attribute__((used)) static int confirm_car(CarSelector *screen) {
     }
     CarRow *selected = screen->selected;
     remember_car(selecting_player, selected->ride);
+    split_log("P%d car confirmed (key=%08x)",selecting_player+1,(unsigned)selected->key);
     if (!selecting_player) {
         first_selection = selected->key;
         first_transmission = *(int *)UG_DATA(0x758954, 16);
@@ -115,6 +119,7 @@ __attribute__((used)) static int confirm_car(CarSelector *screen) {
 __attribute__((used)) static int previous_turn(CarSelector *screen) {
     garage_discard(screen);
     if (!selecting_player) return 0;
+    split_log("P2 car selection went back to P1");
     selecting_player = 0;
     selections_ready = 0;
     *(int *)UG_DATA(0x758954, 16) = first_transmission;
@@ -349,7 +354,7 @@ __attribute__((naked)) static void race_grid_ready(void) {
     __asm__ volatile("pushal\n call _finalize_rival_grid\n popal\n movl " UG_ASM(0x777cc8, 16) ",%edi\n ret\n");
 }
 
-int install_local_menu(void) {
+int install_local_menu(int apply) {
     struct Site {
         BYTE *address;
         const char *expected;
@@ -398,6 +403,7 @@ int install_local_menu(void) {
     };
     for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; ++i)
         if (memcmp(sites[i].address, sites[i].expected, sites[i].size)) return 0;
+    if (!apply) return install_split_options(0);
     for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; ++i) {
         struct Site *s = &sites[i];
         DWORD old;
@@ -409,5 +415,5 @@ int install_local_menu(void) {
         FlushInstructionCache(GetCurrentProcess(), s->address, s->size);
         VirtualProtect(s->address, s->size, old, &old);
     }
-    return install_split_options();
+    return install_split_options(1);
 }
