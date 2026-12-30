@@ -17,7 +17,7 @@ static int initialized;
 static unsigned revision;
 
 unsigned gamepads_revision(void) { return revision; }
-void gamepads_update(void) { if (initialized) SDL_UpdateJoysticks(); }
+
 int pad_family(int port) { return slots[port].family; }
 int pad_present(int port) { return slots[port].stick!=NULL; }
 const char *pad_name(int port) { return slots[port].name; }
@@ -129,8 +129,21 @@ static void open_pad(SDL_JoystickID instance,const RAWINPUTDEVICELIST *list,UINT
     else close_pad(&next);
 }
 
-void gamepads_scan(const RAWINPUTDEVICELIST *list,UINT count) {
-    if (!initialized) {
+static int drain_changes(Uint32 first,Uint32 last) {
+    SDL_Event events[16];
+    int changed=0, n;
+    do {
+        n=SDL_PeepEvents(events,16,SDL_GETEVENT,first,last);
+        if (n>0) changed=1;
+    } while (n==16);
+    return changed;
+}
+
+/* The game runs its own Win32 message loop. Update the SDL drivers without
+   pumping window messages or turning buttons and axes into queued input. */
+int gamepads_update(int devices_changed) {
+    int changed=0;
+    if (!initialized || (initialized<0 && devices_changed)) {
         /* Request enhanced Bluetooth reports only when an effect needs them. */
         SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,"auto");
         SDL_SetHint(SDL_HINT_XINPUT_ENABLED,"1");
@@ -140,26 +153,50 @@ void gamepads_scan(const RAWINPUTDEVICELIST *list,UINT count) {
         SDL_SetHint(SDL_HINT_JOYSTICK_WGI,"0");
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX,"0");
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
-            static int reported;
-            if (!reported) { split_log("SDL3 initialization failed: %s", SDL_GetError()); reported=1; }
-            return;
+            split_log("SDL3 initialization failed: %s", SDL_GetError());
+            initialized=-1;
+            return 0;
         }
-        SDL_SetGamepadEventsEnabled(false);
-        SDL_SetJoystickEventsEnabled(false);
+        /* The group toggles leave UPDATE_COMPLETE and duplicate gamepad
+           notifications queued. There is no SDL event loop to drain them. */
+        for (Uint32 e=SDL_EVENT_GAMEPAD_AXIS_MOTION;e<=SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED;++e)
+            SDL_SetEventEnabled(e,false);
+        for (Uint32 e=SDL_EVENT_JOYSTICK_AXIS_MOTION;e<=SDL_EVENT_JOYSTICK_UPDATE_COMPLETE;++e)
+            SDL_SetEventEnabled(e,e==SDL_EVENT_JOYSTICK_ADDED || e==SDL_EVENT_JOYSTICK_REMOVED);
         initialized=1;
+        changed=1;
         split_log("SDL3 gamepad subsystem initialized");
     }
+    if (initialized<0) return 0;
     SDL_UpdateJoysticks();
+    /* SDL 3.4 also queues mapped companions for joystick add/remove even
+       with the gamepad group disabled. Coalesce both sources. */
+    changed |= drain_changes(SDL_EVENT_JOYSTICK_ADDED,SDL_EVENT_JOYSTICK_REMOVED);
+    changed |= drain_changes(SDL_EVENT_GAMEPAD_ADDED,SDL_EVENT_GAMEPAD_REMOVED);
+    return changed;
+}
+
+/* Reconcile one snapshot per batch, including devices that failed our
+   axis/button checks. A replug gets a new instance ID, even for the same path. */
+int gamepads_scan(const RAWINPUTDEVICELIST *list,UINT count) {
+    static SDL_JoystickID *previous;
+    int n=0;
+    SDL_JoystickID *ids=SDL_GetJoysticks(&n);
+    if (!ids) return 0;
     for (int i=0;i<PAD_PORTS;++i)
         if (slots[i].stick && !SDL_JoystickConnected(slots[i].stick)) {
             split_log("SDL3 disconnected id=%s name=%s", slots[i].id, slots[i].name);
             close_pad(&slots[i]);
             ++revision;
         }
-    int n=0;
-    SDL_JoystickID *ids=SDL_GetJoysticks(&n);
-    for (int i=0;i<n;++i) open_pad(ids[i],list,count);
-    SDL_free(ids);
+    for (int i=0;i<n;++i) {
+        const SDL_JoystickID *old=previous;
+        while (old && *old && *old!=ids[i]) ++old;
+        if (!old || !*old) open_pad(ids[i],list,count);
+    }
+    SDL_free(previous);
+    previous=ids;
+    return 1;
 }
 
 static BYTE trigger(Sint16 value) { return value>0 ? (BYTE)((unsigned)value*255/32767):0; }

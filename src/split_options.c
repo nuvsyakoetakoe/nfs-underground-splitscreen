@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
+#include <dbt.h>
 #include <xinput.h>
 #include <cfgmgr32.h>
 #include <initguid.h>
@@ -109,7 +110,9 @@ static PhysicalInput physical[MAX_PHYSICAL];
 static unsigned physical_count;
 static RAWINPUTDEVICELIST *last_raw;
 static UINT last_raw_count;
-static int devices_changed = 1;
+static int raw_changed=1, pads_changed, choices_dirty;
+static HANDLE unknown_keyboard;
+static void attach_window(void);
 
 uint64_t path_hash(const wchar_t *path) {
     uint64_t hash=14695981039346656037ULL;
@@ -152,17 +155,17 @@ static void describe_interface(const wchar_t *path, GUID *container, char model[
         snprintf(model,96,"%s",encoded);
 }
 
-static void enumerate_devices(void) {
+static int refresh_raw(void) {
+    unknown_keyboard=NULL;
     UINT n=0;
-    if (GetRawInputDeviceList(NULL,&n,sizeof(RAWINPUTDEVICELIST))==(UINT)-1) return;
+    if (GetRawInputDeviceList(NULL,&n,sizeof(RAWINPUTDEVICELIST))==(UINT)-1) return 0;
     RAWINPUTDEVICELIST *list=calloc(n?n:1,sizeof(*list));
-    if (!list) return;
+    if (!list) return 0;
     UINT got=GetRawInputDeviceList(list,&n,sizeof(*list));
-    if (got!=(UINT)-1) gamepads_scan(list,got);
-    if (got==(UINT)-1 || (!devices_changed && got==last_raw_count &&
-                          (!got || !memcmp(list,last_raw,got*sizeof(*list))))) {
+    if (got==(UINT)-1) {free(list);return 0;}
+    if (got==last_raw_count && (!got || !memcmp(list,last_raw,got*sizeof(*list)))) {
         free(list);
-        return;
+        return 1;
     }
     Keyboard next[32]={0};
     unsigned used=0;
@@ -211,17 +214,28 @@ static void enumerate_devices(void) {
     free(last_raw);
     last_raw=list;
     last_raw_count=got;
-    devices_changed=0;
+    choices_dirty=1;
+    return 1;
 }
-/* Poll once per dispatch. Re-enumerate even if the native game never
-   created a joystick slot (for example a pad connected at the main menu). */
+
+static void refresh_devices(void) {
+    if (!raw_changed && !pads_changed) return;
+    if (raw_changed) {
+        /* Clear before querying so a notification during the query survives. */
+        raw_changed=0;
+        if (!refresh_raw()) {raw_changed=1; return;}
+    }
+    if (pads_changed) {
+        unsigned before=gamepads_revision();
+        if (gamepads_scan(last_raw,last_raw_count)) pads_changed=0;
+        if (before!=gamepads_revision()) choices_dirty=1;
+    }
+}
+
 void split_poll_devices(void) {
-    static DWORD next;
-    DWORD now=GetTickCount();
-    if (devices_changed || !next || (LONG)(now-next)>=0) {
-        next=now+500;
-        enumerate_devices();
-    } else gamepads_update();
+    if (!input_window) attach_window();
+    if (gamepads_update(raw_changed)) pads_changed=raw_changed=1;
+    refresh_devices();
 }
 
 static void record_key(HANDLE device,UINT vk,USHORT flags) {
@@ -230,13 +244,13 @@ static void record_key(HANDLE device,UINT vk,USHORT flags) {
     while (i<keyboard_count && keyboards[i].handle!=device) ++i;
     if (i==keyboard_count) {
         /* DirectInput's registration may omit device-change notifications. */
-        static DWORD last_refresh;
-        DWORD now=GetTickCount();
-        if (last_refresh && now-last_refresh<500) return;
-        last_refresh=now;
-        enumerate_devices();
+        if (device==unknown_keyboard) return;
+        for (UINT k=0;k<last_raw_count;++k)
+            if (last_raw[k].hDevice==device) return;
+        if (!refresh_raw()) {raw_changed=1;return;}
         i=0;
         while (i<keyboard_count && keyboards[i].handle!=device) ++i;
+        if (i==keyboard_count) unknown_keyboard=device;
     }
     if (i<keyboard_count) {
         keyboards[i].down[vk]=(flags&RI_KEY_BREAK)?0:255;
@@ -247,6 +261,7 @@ static void record_key(HANDLE device,UINT vk,USHORT flags) {
             if (device->primary_mouse && !device->primary_key && !device->driving_key_seen) {
                 if (vk!='W' && vk!='A' && vk!='S' && vk!='D') return;
                 device->driving_key_seen=1;
+                choices_dirty=1;
             }
             strcpy(identified,keyboards[i].id);
             page_dirty=1;
@@ -313,7 +328,10 @@ static LRESULT CALLBACK game_messages(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         return 0;
     }
     if (msg==WM_INPUT && GET_RAWINPUT_CODE_WPARAM(wp)==RIM_INPUT) read_key(lp,0);
-    if (msg==WM_INPUT_DEVICE_CHANGE) { devices_changed=1; page_dirty=1; }
+    /* DirectInput may own Raw Input without RIDEV_DEVNOTIFY. The top-level
+       window also receives device tree changes without taking over its target. */
+    if (msg==WM_INPUT_DEVICE_CHANGE || (msg==WM_DEVICECHANGE && wp==DBT_DEVNODES_CHANGED))
+        raw_changed=1;
     if (msg==WM_KILLFOCUS)
         for (unsigned i=0;i<keyboard_count;++i) memset(keyboards[i].down,0,256);
     if (msg==WM_KEYDOWN && type_name(wp,lp)) return 0;
@@ -328,15 +346,18 @@ static LRESULT CALLBACK game_messages(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
     }
     return DefSubclassProc(w,msg,wp,lp);
 }
+static void attach_window(void) {
+    HWND w=GetActiveWindow();
+    if (!w || GetWindowThreadProcessId(w,NULL)!=GetCurrentThreadId()) return;
+    if (!SetWindowSubclass(w,game_messages,1,0)) return;
+    input_window=w;
+    forwarded_key=RegisterWindowMessageW(L"NFSU.SplitScreen.RawKeyboard.1");
+    raw_changed=1;
+}
 static void attach_input(void) {
+    if (!input_window) attach_window();
     HWND w=input_window;
-    if (!w) {
-        w=GetActiveWindow();
-        if (!w || GetWindowThreadProcessId(w,NULL)!=GetCurrentThreadId()) return;
-        if (!SetWindowSubclass(w,game_messages,1,0)) return;
-        input_window=w;
-        forwarded_key=RegisterWindowMessageW(L"NFSU.SplitScreen.RawKeyboard.1");
-    }
+    if (!w) return;
     RAWINPUTDEVICE reg[32]; UINT n=32;
     UINT found=GetRegisteredRawInputDevices(reg,&n,sizeof *reg);
     if (found!=(UINT)-1) {
@@ -397,7 +418,7 @@ static int fixed_port(const char *id) {
 void split_assign_devices(int ports[2]) {
     load_settings();
     attach_input();
-    enumerate_devices();
+    refresh_devices();
     char layout[16]={0};
     GetEnvironmentVariableA("NFSU_INPUT_LAYOUT",layout,sizeof layout);
     int count=0;
@@ -433,7 +454,6 @@ static BYTE *page;
 static void *page_owner;
 static BYTE *original_buttons[16];
 static DWORD original_flags[16],original_count;
-static DWORD next_poll;
 static const char *notice;
 static uint32_t object_key(const BYTE *obj) { return *(const uint32_t*)(obj+0x10); }
 
@@ -573,7 +593,7 @@ static void draw_devices(void) {
 static void enter_devices(int seat) {
     device_seat=seat;
     identified[0]=0;
-    enumerate_devices();
+    refresh_devices();
     first_choice=0;
     device_choices();
     for (unsigned i=0;i<choice_count;++i)
@@ -644,7 +664,7 @@ static int open_page(void) {
     for (int i=0;i<10;++i) if (!keep[i]) return 0;
     load_settings();
     attach_input();
-    enumerate_devices();
+    refresh_devices();
     draft=saved;
     original_count=n;
     memcpy(original_buttons,buttons,n*sizeof *buttons);
@@ -654,7 +674,6 @@ static int open_page(void) {
     notice=NULL;
     focus(row_keys[0]);
     draw_page();
-    next_poll=GetTickCount()+700;
     return 1;
 }
 static void close_page(void) {
@@ -690,8 +709,8 @@ void split_device_tick(void) {
             previous[i]=state.Gamepad.wButtons;
         }
     }
-    if ((LONG)(GetTickCount()-next_poll)>=0) {
-        enumerate_devices();
+    if (choices_dirty) {
+        choices_dirty=0;
         if (device_seat>=0) {
             device_choices();
             unsigned shown=visible_choices+more_devices;
@@ -700,7 +719,6 @@ void split_device_tick(void) {
                 focus(row_keys[0]);
             }
         }
-        next_poll=GetTickCount()+700;
         page_dirty=1;
     }
     if (page_dirty) draw_page();
