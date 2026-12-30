@@ -110,7 +110,7 @@ static void update_chase(int seat, void *mover, char *car, int selected,
    hands the original call (including Widescreen Fix) its untouched registers. */
 __attribute__((used)) static int orbit_camera(void *mover, float *target, float *eye) {
     if (!active) return 0;
-    for (int seat = 0; seat < 2; ++seat) {
+    for (int seat = 0; seat < 2 && seat < *(int*)UG_DATA(0x78a320,16); ++seat) {
         char *player = ((char **)UG_DATA(0x7361bc, 8))[seat];
         if (!player || *(void **)(player + 0x27c) != mover) continue;
         Orbit *o = &orbit[seat];
@@ -213,7 +213,7 @@ static int install_camera(void) {
     LARGE_INTEGER ticks;
     QueryPerformanceFrequency(&ticks);
     frequency = (float)ticks.QuadPart;
-    /* Keep Widescreen Fix's own patches at 413130 and 48c16c available for solo. */
+    /* Leave the Widescreen Fix hooks intact outside active driving. */
     if (memcmp((void *)0x48c171,"\x8b\x43\x10\x50",4)) return 0;
     if (!replace_branch((BYTE *)0x413187,(const BYTE *)"\xe8\x14\x00\x00\x00",5,0xe8,observe_mouse)) return 0;
     return replace_branch((BYTE *)0x48c165,(const BYTE *)"\x8d\xb4\x24\xd4\x00\x00\x00",7,0xe9,per_view_look_at);

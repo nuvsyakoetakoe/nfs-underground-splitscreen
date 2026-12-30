@@ -7,9 +7,12 @@
 enum { XINPUT_PORTS = 4, EXTRA_PADS = 16, PAD_PORTS = XINPUT_PORTS + EXTRA_PADS };
 uint64_t path_hash(const wchar_t *path);
 void gamepads_scan(const RAWINPUTDEVICELIST *list, UINT count);
-const char *extra_pad_id(int slot);
-const char *extra_pad_name(int slot);
-int extra_pad_connected(int slot);
+void gamepads_update(void);
+unsigned gamepads_revision(void);
+int pad_family(int port);
+const char *pad_id(int port);
+const char *pad_name(int port);
+int pad_present(int port);
 int split_pad_state(int port, XINPUT_STATE *state);
 int split_pad_rumble(int port, WORD low, WORD high, DWORD duration);
 #endif

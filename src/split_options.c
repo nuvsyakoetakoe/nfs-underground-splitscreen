@@ -37,14 +37,6 @@ static HHOOK raw_hook;
 typedef struct { HANDLE handle; char id[32]; unsigned group; BYTE down[256]; } Keyboard;
 static Keyboard keyboards[32];
 static unsigned keyboard_count;
-static const char *pad_ids[] = {"Pad1", "Pad2", "Pad3", "Pad4"};
-static BYTE pads[XINPUT_PORTS];
-static int pad_present(int port) {
-    return port<XINPUT_PORTS ? pads[port] : extra_pad_connected(port-XINPUT_PORTS);
-}
-static const char *pad_id(int port) {
-    return port<XINPUT_PORTS ? pad_ids[port] : extra_pad_id(port-XINPUT_PORTS);
-}
 static int editing_seat = -1;
 static char editing_name[SPLIT_NAME_BYTES];
 static DWORD ignore_until;
@@ -160,28 +152,7 @@ static void describe_interface(const wchar_t *path, GUID *container, char model[
         snprintf(model,96,"%s",encoded);
 }
 
-static void scan_xinput(void) {
-    XINPUT_STATE state;
-    static int scanned;
-    for (int i=0; i<XINPUT_PORTS; ++i) {
-        int connected=XInputGetState(i,&state)==ERROR_SUCCESS;
-        if (!scanned || pads[i]!=connected)
-            split_log("XInput Pad%d %s",i+1,connected ? "connected" : "disconnected");
-        pads[i]=connected;
-    }
-    scanned=1;
-}
-
-void split_log_menu_ports(void) {
-    static DWORD next_poll;
-    DWORD now=GetTickCount();
-    if (next_poll && (LONG)(now-next_poll)<0) return;
-    next_poll=now+1000;
-    scan_xinput();
-}
-
 static void enumerate_devices(void) {
-    scan_xinput();
     UINT n=0;
     if (GetRawInputDeviceList(NULL,&n,sizeof(RAWINPUTDEVICELIST))==(UINT)-1) return;
     RAWINPUTDEVICELIST *list=calloc(n?n:1,sizeof(*list));
@@ -242,6 +213,17 @@ static void enumerate_devices(void) {
     last_raw_count=got;
     devices_changed=0;
 }
+/* Poll once per dispatch. Re-enumerate even if the native game never
+   created a joystick slot (for example a pad connected at the main menu). */
+void split_poll_devices(void) {
+    static DWORD next;
+    DWORD now=GetTickCount();
+    if (devices_changed || !next || (LONG)(now-next)>=0) {
+        next=now+500;
+        enumerate_devices();
+    } else gamepads_update();
+}
+
 static void record_key(HANDLE device,UINT vk,USHORT flags) {
     if (vk>=255) return;
     unsigned i=0;
@@ -331,7 +313,7 @@ static LRESULT CALLBACK game_messages(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         return 0;
     }
     if (msg==WM_INPUT && GET_RAWINPUT_CODE_WPARAM(wp)==RIM_INPUT) read_key(lp,0);
-    if (msg==WM_INPUT_DEVICE_CHANGE) { devices_changed=1; enumerate_devices(); page_dirty=1; }
+    if (msg==WM_INPUT_DEVICE_CHANGE) { devices_changed=1; page_dirty=1; }
     if (msg==WM_KILLFOCUS)
         for (unsigned i=0;i<keyboard_count;++i) memset(keyboards[i].down,0,256);
     if (msg==WM_KEYDOWN && type_name(wp,lp)) return 0;
@@ -507,11 +489,11 @@ static int offers_keyboard(const PhysicalInput *device) {
 static void device_label(const char *id,char *out,size_t size) {
     int p=fixed_port(id);
     if (!strncmp(id,"DS",2) || !strncmp(id,"GP",2)) {
-        const char *name=p>=XINPUT_PORTS ? extra_pad_name(p-XINPUT_PORTS) :
+        const char *name=p>=XINPUT_PORTS ? pad_name(p) :
                          !strncmp(id,"DS",2) ? "DualSense USB":"Gamepad";
         int twins=0;
-        for (int i=0;i<EXTRA_PADS;++i)
-            if (extra_pad_connected(i) && !strcmp(extra_pad_name(i),name)) ++twins;
+        for (int i=XINPUT_PORTS;i<PAD_PORTS;++i)
+            if (pad_present(i) && !strcmp(pad_name(i),name)) ++twins;
         if (p<XINPUT_PORTS || !pad_present(p)) snprintf(out,size,"%s (disconnected)",name);
         else if (twins>1) snprintf(out,size,"%s %d",name,p-XINPUT_PORTS+1);
         else snprintf(out,size,"%s",name);
@@ -524,9 +506,10 @@ static void device_label(const char *id,char *out,size_t size) {
             match=&physical[i];
             ++candidates;
         }
-        if (candidates==1 && pads[0]+pads[1]+pads[2]+pads[3]==1 && pads[p] && match->model[0])
+        if (candidates==1 && pad_present(0)+pad_present(1)+pad_present(2)+pad_present(3)==1 && pad_present(p) && match->model[0])
             snprintf(out,size,"%s",match->model);
-        else snprintf(out,size,"XInput Gamepad %d%s",p+1,pads[p]?"":" (disconnected)");
+        else if (pad_present(p)) snprintf(out,size,"%s (Pad%d)",pad_name(p),p+1);
+        else snprintf(out,size,"Pad%d (disconnected)",p+1);
         return;
     }
     const PhysicalInput *device=input_for(id);
@@ -698,7 +681,7 @@ void split_device_tick(void) {
     if (!page) return;
     if (device_seat>=0) {
         static WORD previous[PAD_PORTS];
-        for (int i=0;i<PAD_PORTS;++i) if (pad_present(i)) {
+        for (int i=0;i<PAD_PORTS;++i) {
             XINPUT_STATE state={0};
             if (split_pad_state(i,&state) && (state.Gamepad.wButtons & ~previous[i])) {
                 strcpy(identified,pad_id(i));

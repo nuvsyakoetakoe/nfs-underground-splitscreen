@@ -8,7 +8,7 @@ int split_vibration_enabled(int seat);
 void split_assign_devices(int ports[2]);
 BYTE split_key(int seat, int port, unsigned vk);
 void split_device_tick(void);
-void split_log_menu_ports(void);
+void split_poll_devices(void);
 int install_split_race_names(int direct, int apply);
 int install_split_options(int apply);
 #endif

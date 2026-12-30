@@ -10,13 +10,21 @@ typedef struct {
     SDL_Joystick *stick;
     SDL_Gamepad *mapped;
     SDL_JoystickID instance;
+    int family;
 } Pad;
-static Pad slots[EXTRA_PADS];
+static Pad slots[PAD_PORTS];
 static int initialized;
+static unsigned revision;
 
-const char *extra_pad_id(int slot) { return slots[slot].id; }
-const char *extra_pad_name(int slot) { return slots[slot].name; }
-int extra_pad_connected(int slot) { return slots[slot].stick!=NULL; }
+unsigned gamepads_revision(void) { return revision; }
+void gamepads_update(void) { if (initialized) SDL_UpdateJoysticks(); }
+int pad_family(int port) { return slots[port].family; }
+int pad_present(int port) { return slots[port].stick!=NULL; }
+const char *pad_name(int port) { return slots[port].name; }
+const char *pad_id(int port) {
+    static const char *legacy[]={"Pad1","Pad2","Pad3","Pad4"};
+    return port<XINPUT_PORTS ? legacy[port] : slots[port].id;
+}
 
 static void close_pad(Pad *p) {
     if (p->mapped) SDL_CloseGamepad(p->mapped);
@@ -42,13 +50,20 @@ static int legacy_id(const wchar_t *path,const RAWINPUTDEVICELIST *list,UINT cou
 }
 
 static void open_pad(SDL_JoystickID instance,const RAWINPUTDEVICELIST *list,UINT count) {
-    for (int i=0;i<EXTRA_PADS;++i)
+    for (int i=0;i<PAD_PORTS;++i)
         if (slots[i].stick && slots[i].instance==instance) return;
     const char *path=SDL_GetJoystickPathForID(instance);
     SDL_GUID guid=SDL_GetJoystickGUIDForID(instance);
-    if (guid.data[14]=='x' || (path && !strncmp(path,"XInput#",7))) return;
+    /* SDL's XInput backend publishes the Windows user slot in the path.
+       Reserve those four identities even if a HID device opens first. */
+    int native=-1;
+    if (path && !strncmp(path,"XInput#",7) && path[7]>='0' && path[7]<='3')
+        native=path[7]-'0';
+    else if (guid.data[14]=='x') native=SDL_GetJoystickPlayerIndexForID(instance);
+    if (native>=XINPUT_PORTS || (native>=0 && slots[native].stick)) return;
     SDL_JoystickType type=SDL_GetJoystickTypeForID(instance);
     int known=SDL_IsGamepad(instance);
+    if (type==SDL_JOYSTICK_TYPE_WHEEL || type==SDL_JOYSTICK_TYPE_FLIGHT_STICK) return;
     if (!known && type!=SDL_JOYSTICK_TYPE_GAMEPAD && type!=SDL_JOYSTICK_TYPE_UNKNOWN) return;
     SDL_Gamepad *mapped=known ? SDL_OpenGamepad(instance):NULL;
     SDL_Joystick *stick=mapped ? SDL_GetGamepadJoystick(mapped):SDL_OpenJoystick(instance);
@@ -58,37 +73,43 @@ static void open_pad(SDL_JoystickID instance,const RAWINPUTDEVICELIST *list,UINT
         close_pad(&next);
         return;
     }
-    wchar_t key[1024];
-    if (!path || !*path || !MultiByteToWideChar(CP_UTF8,0,path,-1,key,1024)) {
-        char guid_text[33];
-        SDL_GUIDToString(guid,guid_text,sizeof guid_text);
-        const char *serial=SDL_GetJoystickSerial(stick);
-        wchar_t serial_text[256];
-        if (serial && *serial && MultiByteToWideChar(CP_UTF8,0,serial,-1,serial_text,256))
-            swprintf(key,1024,L"%hs-%ls",guid_text,serial_text);
-        else
-            swprintf(key,1024,L"%hs",guid_text);
-    }
-    if (!(SDL_GetJoystickVendor(stick)==0x054c && SDL_GetJoystickProduct(stick)==0x0ce6 &&
-          legacy_id(key,list,count,next.id)))
-    {
-        /* Some drivers expose the same identifier for identical controllers.
-           Reuse the first unoccupied identity, including after a reconnect. */
-        const unsigned long long hash=path_hash(key);
-        for (int ordinal=0;ordinal<=EXTRA_PADS;++ordinal) {
-            if (ordinal) snprintf(next.id,sizeof next.id,"GP%016llx-%d",hash,ordinal);
-            else snprintf(next.id,sizeof next.id,"GP%016llx",hash);
-            int occupied=0;
-            for (int i=0;i<EXTRA_PADS;++i)
-                if (slots[i].stick && !strcmp(slots[i].id,next.id)) occupied=1;
-            if (!occupied) break;
+    SDL_GamepadType family=mapped ? SDL_GetGamepadType(mapped) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    next.family=(family==SDL_GAMEPAD_TYPE_PS3 || family==SDL_GAMEPAD_TYPE_PS4 ||
+                 family==SDL_GAMEPAD_TYPE_PS5 || SDL_GetJoystickVendor(stick)==0x054c) ? 2 : 1;
+    if (native>=0) strcpy(next.id,pad_id(native));
+    else {
+        wchar_t key[1024];
+        if (!path || !*path || !MultiByteToWideChar(CP_UTF8,0,path,-1,key,1024)) {
+            char guid_text[33];
+            SDL_GUIDToString(guid,guid_text,sizeof guid_text);
+            const char *serial=SDL_GetJoystickSerial(stick);
+            wchar_t serial_text[256];
+            if (serial && *serial && MultiByteToWideChar(CP_UTF8,0,serial,-1,serial_text,256))
+                swprintf(key,1024,L"%hs-%ls",guid_text,serial_text);
+            else
+                swprintf(key,1024,L"%hs",guid_text);
+        }
+        if (!(SDL_GetJoystickVendor(stick)==0x054c && SDL_GetJoystickProduct(stick)==0x0ce6 &&
+              legacy_id(key,list,count,next.id)))
+        {
+            /* Some drivers expose the same identifier for identical controllers.
+               Reuse the first unoccupied identity, including after a reconnect. */
+            const unsigned long long hash=path_hash(key);
+            for (int ordinal=0;ordinal<=EXTRA_PADS;++ordinal) {
+                if (ordinal) snprintf(next.id,sizeof next.id,"GP%016llx-%d",hash,ordinal);
+                else snprintf(next.id,sizeof next.id,"GP%016llx",hash);
+                int occupied=0;
+                for (int i=0;i<PAD_PORTS;++i)
+                    if (slots[i].stick && !strcmp(slots[i].id,next.id)) occupied=1;
+                if (!occupied) break;
+            }
         }
     }
     const char *model=SDL_GetJoystickName(stick);
     snprintf(next.name,sizeof next.name,"%s",!strncmp(next.id,"DS",2)?"DualSense USB":
              model && *model ? model:"Gamepad");
-    int free_slot=-1, disconnected=-1;
-    for (int i=0;i<EXTRA_PADS;++i) {
+    int free_slot=native, disconnected=-1;
+    for (int i=XINPUT_PORTS;native<0 && i<PAD_PORTS;++i) {
         if (!strcmp(slots[i].id,next.id)) {
             if (slots[i].stick) {close_pad(&next);return;}
             free_slot=i;break;
@@ -99,8 +120,9 @@ static void open_pad(SDL_JoystickID instance,const RAWINPUTDEVICELIST *list,UINT
     if (free_slot<0) free_slot=disconnected;
     if (free_slot>=0) {
         slots[free_slot]=next;
+        ++revision;
         split_log("SDL3 connected port=%d id=%s name=%s vid=%04x pid=%04x mapped=%d rumble=%d",
-            free_slot+XINPUT_PORTS, next.id, next.name, SDL_GetJoystickVendor(stick),
+            free_slot, next.id, next.name, SDL_GetJoystickVendor(stick),
             SDL_GetJoystickProduct(stick), mapped!=NULL,
             SDL_GetBooleanProperty(SDL_GetJoystickProperties(stick), SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN, false));
     }
@@ -109,9 +131,9 @@ static void open_pad(SDL_JoystickID instance,const RAWINPUTDEVICELIST *list,UINT
 
 void gamepads_scan(const RAWINPUTDEVICELIST *list,UINT count) {
     if (!initialized) {
-        /* The native menus still poll DirectInput. Enhanced Bluetooth reports
-           disable its legacy report stream until the Sony pad is power cycled. */
-        SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,"0");
+        /* Request enhanced Bluetooth reports only when an effect needs them. */
+        SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,"auto");
+        SDL_SetHint(SDL_HINT_XINPUT_ENABLED,"1");
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
         SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT,"0");
         SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT,"0");
@@ -128,10 +150,11 @@ void gamepads_scan(const RAWINPUTDEVICELIST *list,UINT count) {
         split_log("SDL3 gamepad subsystem initialized");
     }
     SDL_UpdateJoysticks();
-    for (int i=0;i<EXTRA_PADS;++i)
+    for (int i=0;i<PAD_PORTS;++i)
         if (slots[i].stick && !SDL_JoystickConnected(slots[i].stick)) {
             split_log("SDL3 disconnected id=%s name=%s", slots[i].id, slots[i].name);
             close_pad(&slots[i]);
+            ++revision;
         }
     int n=0;
     SDL_JoystickID *ids=SDL_GetJoysticks(&n);
@@ -164,7 +187,11 @@ static void read_generic(SDL_Joystick *j,XINPUT_GAMEPAD *s) {
         s->bLeftTrigger=trigger(SDL_GetJoystickAxis(j,4));
         s->bRightTrigger=trigger(SDL_GetJoystickAxis(j,5));
     }
-    /* Pads without dedicated triggers use the shoulders for brake/gas. */
+    /* Keep accept/back available even on a four-button joystick. */
+    if (brake==1) {
+        if (SDL_GetJoystickButton(j,0)) s->wButtons|=XINPUT_GAMEPAD_A;
+        if (SDL_GetJoystickButton(j,1)) s->wButtons|=XINPUT_GAMEPAD_B;
+    }
     if (brake>=0 && SDL_GetJoystickButton(j,brake)) s->bLeftTrigger=255;
     if (gas>=0 && SDL_GetJoystickButton(j,gas)) s->bRightTrigger=255;
     Uint8 hat=SDL_GetNumJoystickHats(j)>0 ? SDL_GetJoystickHat(j,0) : 0;
@@ -176,10 +203,8 @@ static void read_generic(SDL_Joystick *j,XINPUT_GAMEPAD *s) {
 
 int split_pad_state(int port,XINPUT_STATE *state) {
     if (port<0 || port>=PAD_PORTS) return 0;
-    if (port<XINPUT_PORTS) return XInputGetState(port,state)==ERROR_SUCCESS;
-    Pad *p=&slots[port-XINPUT_PORTS];
+    Pad *p=&slots[port];
     if (!p->stick) return 0;
-    SDL_UpdateJoysticks();
     if (!SDL_JoystickConnected(p->stick)) return 0;
     memset(state,0,sizeof *state);
     XINPUT_GAMEPAD *s=&state->Gamepad;
@@ -202,14 +227,7 @@ int split_pad_state(int port,XINPUT_STATE *state) {
 
 int split_pad_rumble(int port, WORD low, WORD high, DWORD duration) {
     if (port<0 || port>=PAD_PORTS) return 0;
-    if (port<XINPUT_PORTS) {
-        XINPUT_VIBRATION effect = {low, high};
-        DWORD status=XInputSetState(port,&effect);
-        if (status!=ERROR_SUCCESS && (low || high))
-            split_log("XInput Pad%d rumble failed (Windows error %lu)",port+1,status);
-        return status==ERROR_SUCCESS;
-    }
-    Pad *p=&slots[port-XINPUT_PORTS];
+    Pad *p=&slots[port];
     if (!p->stick || !SDL_JoystickConnected(p->stick)) return 0;
     int ok=p->mapped ? SDL_RumbleGamepad(p->mapped,low,high,duration) :
                        SDL_RumbleJoystick(p->stick,low,high,duration);
